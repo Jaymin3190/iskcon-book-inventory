@@ -29,6 +29,22 @@ def _record_system_audit(db, action, invoice_id, details):
     )
 
 
+@router.get("/api/razorpay/webhook")
+def razorpay_webhook_info():
+    """Answer a browser visit so a setup check is not mistaken for a 404.
+
+    Razorpay only sends POST requests here. A GET is a human checking the URL,
+    so it reports whether the webhook secret is in place.
+    """
+    return {
+        "ok": True,
+        "endpoint": "Razorpay webhook",
+        "method": "POST",
+        "configured": bool(os.environ.get("RAZORPAY_WEBHOOK_SECRET", "").strip()),
+        "events": ["qr_code.credited", "qr_code.closed"],
+    }
+
+
 @router.post("/api/razorpay/webhook")
 async def razorpay_webhook(request: Request, db=Depends(get_db)):
     secret = os.environ.get("RAZORPAY_WEBHOOK_SECRET", "").strip()

@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from app.database import SCHEMA, _migrate_razorpay
 from app.routers import pos
 from app.routers.reports import sales_report, zone_overview
-from app.routers.razorpay import razorpay_webhook
+from app.routers.razorpay import razorpay_webhook, razorpay_webhook_info
 from app.services.razorpay import RazorpayError, create_qr_code
 
 
@@ -455,6 +455,17 @@ class RazorpayIntegrationTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as raised:
             self.send_webhook(event, "event-invalid-signature", signature_secret="wrong-secret")
         self.assertEqual(raised.exception.status_code, 400)
+
+    def test_webhook_get_probe_says_post_and_reports_configuration(self):
+        with patch.dict(os.environ, {"RAZORPAY_WEBHOOK_SECRET": "abc"}):
+            configured = razorpay_webhook_info()
+        with patch.dict(os.environ, {"RAZORPAY_WEBHOOK_SECRET": ""}):
+            missing = razorpay_webhook_info()
+
+        self.assertEqual(configured["method"], "POST")
+        self.assertTrue(configured["configured"])
+        self.assertIn("qr_code.credited", configured["events"])
+        self.assertFalse(missing["configured"])
 
     def test_existing_invoice_schema_gets_razorpay_migration(self):
         legacy = sqlite3.connect(":memory:")

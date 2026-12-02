@@ -101,6 +101,13 @@ expected INR amount, and restores reserved stock when Razorpay closes an unpaid
 QR. Do not test this flow with live credentials or real payments; use Razorpay's
 test account and test keys for payment testing.
 
+The webhook URL accepts POST only. Opening it in a browser sends GET and
+answers with a small JSON report instead of a 404, for example
+`{"ok": true, "method": "POST", "configured": true, ...}`. `configured: false`
+means `RAZORPAY_WEBHOOK_SECRET` is missing from the WSGI file or the web app has
+not been reloaded since it was added. A POST without a valid signature is
+rejected with `400`, and a POST before the secret is configured returns `503`.
+
 The app creates the schema and seeds demo data when it first starts. The seed
 step only runs when there are no users. Change or remove the seeded demo
 accounts immediately after first login. Never delete the separate data
