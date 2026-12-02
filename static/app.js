@@ -312,6 +312,7 @@ function openModal(html) {
 }
 function closeModal() {
   stopCam();
+  stopPaymentPolling();
   document.getElementById('modalBackdrop').hidden = true;
 }
 document.getElementById('modalBackdrop').addEventListener('click', e => { if (e.target.id === 'modalBackdrop') closeModal(); });
@@ -2495,22 +2496,54 @@ function showPendingPayment(invoice) {
     <div class="upi-qr-panel">
       <img src="${esc(invoice.razorpay_qr_image_url)}" alt="Razorpay payment QR code" onerror="this.hidden=true">
     </div>
-    <p id="razorpayPaymentStatus" class="hint">Waiting for payment confirmation...</p>
+    <p id="razorpayPaymentStatus" class="hint">Waiting for payment confirmation — this screen updates itself.</p>
     <button class="primary" onclick="checkInvoicePayment()">Check payment status</button>
-    <button class="action" onclick="closeModal(); refreshCurrent()">Close</button>`);
+    <button class="action" onclick="stopPaymentPolling(); closeModal(); refreshCurrent()">Close</button>`);
+  startPaymentPolling(invoice.invoice_id ?? state.pendingPayment?.invoiceId);
 }
 
-async function checkInvoicePayment(invoiceId) {
+let paymentPollTimer = null;
+let paymentPollBusy = false;
+
+function stopPaymentPolling() {
+  if (paymentPollTimer) {
+    clearInterval(paymentPollTimer);
+    paymentPollTimer = null;
+  }
+}
+
+// The Razorpay webhook settles the bill on the server. Polling our own invoice
+// endpoint keeps the open screen in step, so the cashier never has to press
+// anything. It stops as soon as the modal closes or the bill is finalized.
+function startPaymentPolling(invoiceId) {
+  stopPaymentPolling();
+  if (!invoiceId) return;
+  paymentPollTimer = setInterval(async () => {
+    if (!document.getElementById('razorpayPaymentStatus')) { stopPaymentPolling(); return; }
+    if (document.hidden || paymentPollBusy) return;
+    if (state.pendingPayment?.invoiceId !== invoiceId) { stopPaymentPolling(); return; }
+    paymentPollBusy = true;
+    try {
+      await checkInvoicePayment(invoiceId, { silent: true });
+    } finally {
+      paymentPollBusy = false;
+    }
+  }, 4000);
+}
+
+async function checkInvoicePayment(invoiceId, options = {}) {
+  const silent = options.silent === true;
   const pending = state.pendingPayment?.invoiceId === invoiceId || !invoiceId
     ? state.pendingPayment
     : null;
   const id = invoiceId || pending?.invoiceId;
   if (!id) return;
   const statusEl = document.getElementById('razorpayPaymentStatus');
-  if (statusEl) statusEl.textContent = 'Checking with the server...';
+  if (statusEl && !silent) statusEl.textContent = 'Checking with the server...';
   try {
     const invoice = await api('/api/pos/invoices/' + id);
     if (invoice.status === 'paid') {
+      stopPaymentPolling();
       const confirmed = pending || {
         invoiceId: id,
         invoiceNumber: invoice.invoice_number,
@@ -2537,6 +2570,7 @@ async function checkInvoicePayment(invoiceId) {
       }, 'Razorpay payment confirmed');
       toast('Payment confirmed', 'success');
     } else if (invoice.status === 'failed') {
+      stopPaymentPolling();
       if (pending) {
         openModal(`<h3>QR expired — ${esc(pending.invoiceNumber)}</h3>
           <p class="hint">No payment was received before the QR code closed. The reserved stock has been restored; create a new invoice to retry.</p>
@@ -2545,12 +2579,16 @@ async function checkInvoicePayment(invoiceId) {
       if (state.pendingPayment?.invoiceId === id) state.pendingPayment = null;
       toast('Payment QR expired; stock restored', 'error');
     } else if (invoice.status === 'pending') {
-      if (statusEl) statusEl.textContent = 'Still waiting for Razorpay payment confirmation.';
-      else toast('Still waiting for Razorpay payment confirmation', 'info');
+      if (!silent) {
+        if (statusEl) statusEl.textContent = 'Still waiting for Razorpay payment confirmation.';
+        else toast('Still waiting for Razorpay payment confirmation', 'info');
+      }
     }
   } catch (e) {
-    if (statusEl) statusEl.textContent = 'Could not check payment status.';
-    toast(e.message, 'error');
+    if (!silent) {
+      if (statusEl) statusEl.textContent = 'Could not check payment status.';
+      toast(e.message, 'error');
+    }
   }
 }
 
