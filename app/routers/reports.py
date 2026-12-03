@@ -133,6 +133,114 @@ def sales_by_book(frm: str = None, to: str = None, location_id: int = None, db=D
     return [dict(r) for r in db.execute(sql, params).fetchall()]
 
 
+@router.get("/api/reports/sales-summary")
+def sales_summary_report(
+    frm: str = None,
+    to: str = None,
+    db=Depends(get_db),
+    user=Depends(require_roles("super_admin")),
+):
+    """Date-filtered sales totals for super admins.
+
+    Returns books sold, the amount billed under each payment mode, the UPI
+    total (including Razorpay QR collections, which are UPI) and the overall
+    total. The date range follows the IST sale date, matching the other
+    reports.
+    """
+    ids = invoice_location_ids(db, user)
+    id_list = sorted(i for i in ids if i is not None)
+    if not id_list:
+        return {
+            "from": frm,
+            "to": to,
+            "invoice_count": 0,
+            "books_sold": 0,
+            "total": 0,
+            "collected": 0,
+            "upi_total": 0,
+            "cash_total": 0,
+            "card_total": 0,
+            "razorpay_total": 0,
+            "ledger_total": 0,
+            "payment_modes": [],
+        }
+
+    where = [
+        "i.location_id IN ({})".format(",".join("?" * len(id_list))),
+        "i.status IN {}".format(SETTLED_SQL),
+    ]
+    params = list(id_list)
+    if frm:
+        where.append("datetime(i.created_at, '+5 hours', '+30 minutes') >= ?")
+        params.append(frm)
+    if to:
+        where.append("datetime(i.created_at, '+5 hours', '+30 minutes') <= ?")
+        params.append(to + " 23:59:59")
+    where_sql = " AND ".join(where)
+
+    row = db.execute(
+        f"""SELECT COUNT(*) AS invoice_count,
+                   COALESCE(SUM(i.total),0) AS total,
+                   COALESCE(SUM((SELECT COALESCE(SUM(p.amount),0)
+                                   FROM invoice_payments p
+                                  WHERE p.invoice_id = i.id)),0) AS collected,
+                   COALESCE(SUM(CASE WHEN i.payment_mode = 'cash'
+                                     THEN i.total ELSE 0 END),0) AS cash_total,
+                   COALESCE(SUM(CASE WHEN i.payment_mode = 'upi'
+                                      AND i.razorpay_qr_code_id IS NULL
+                                     THEN i.total ELSE 0 END),0) AS upi_total,
+                   COALESCE(SUM(CASE WHEN i.payment_mode = 'card'
+                                      AND i.razorpay_qr_code_id IS NULL
+                                     THEN i.total ELSE 0 END),0) AS card_total,
+                   COALESCE(SUM(CASE WHEN i.razorpay_qr_code_id IS NOT NULL
+                                     THEN i.total ELSE 0 END),0) AS razorpay_total,
+                   COALESCE(SUM(CASE WHEN i.payment_mode = 'ledger'
+                                      AND i.razorpay_qr_code_id IS NULL
+                                     THEN i.total ELSE 0 END),0) AS ledger_total
+              FROM invoices i
+             WHERE {where_sql}""",
+        params,
+    ).fetchone()
+    books = db.execute(
+        f"""SELECT COALESCE(SUM(ii.qty),0) AS books_sold
+              FROM invoice_items ii
+              JOIN invoices i ON i.id = ii.invoice_id
+             WHERE {where_sql}""",
+        params,
+    ).fetchone()
+
+    def money(value):
+        return round(float(value or 0), 2)
+
+    cash_total = money(row["cash_total"])
+    upi_total = money(row["upi_total"])
+    card_total = money(row["card_total"])
+    razorpay_total = money(row["razorpay_total"])
+    ledger_total = money(row["ledger_total"])
+    payment_modes = [
+        {"mode": "cash", "label": "Cash", "total": cash_total},
+        {"mode": "upi", "label": "UPI (direct)", "total": upi_total},
+        {"mode": "card", "label": "Card", "total": card_total},
+        {"mode": "razorpay", "label": "Razorpay QR (UPI)", "total": razorpay_total},
+        {"mode": "ledger", "label": "Credit / Ledger", "total": ledger_total},
+    ]
+    return {
+        "from": frm,
+        "to": to,
+        "invoice_count": int(row["invoice_count"] or 0),
+        "books_sold": int(books["books_sold"] or 0),
+        "total": money(row["total"]),
+        "collected": money(row["collected"]),
+        # Razorpay QR collections are UPI, so include them in the UPI sum.
+        "upi_total": round(upi_total + razorpay_total, 2),
+        "cash_total": cash_total,
+        "card_total": card_total,
+        "razorpay_total": razorpay_total,
+        "ledger_total": ledger_total,
+        "payment_modes": payment_modes,
+    }
+
+
 @router.get("/api/reports/profit-loss")
 def profit_loss_report(
     frm: str = None,

@@ -3984,11 +3984,27 @@ async function expenseDelete(expenseId) {
 
 async function reports() {
   const canViewDistributorSales = hasAnyRole('super_admin', 'zone_admin');
-  const [byBook, distributorSales] = await Promise.all([
+  const canViewSalesSummary = hasAnyRole('super_admin');
+  const [byBook, distributorSales, salesSummary] = await Promise.all([
     api('/api/reports/sales-by-book'),
     canViewDistributorSales ? api('/api/reports/distributor-sales') : Promise.resolve([]),
+    canViewSalesSummary ? api('/api/reports/sales-summary') : Promise.resolve(null),
   ]);
   state.distributorSales = distributorSales;
+  state.salesSummary = salesSummary;
+  let salesSummaryHtml = '';
+  if (canViewSalesSummary) {
+    salesSummaryHtml = `<div class="card">
+      <h2>Sales summary</h2>
+      <p class="hint">Super admin only. Totals by IST sale date, including settled bills (paid, partial and unpaid).</p>
+      <div class="toolbar">
+        <label>From <input id="summaryFrom" type="date"></label>
+        <label>To <input id="summaryTo" type="date"></label>
+        <button class="primary" onclick="loadSalesSummary()">Load report</button>
+      </div>
+      <div id="salesSummaryBody">${renderSalesSummary(salesSummary)}</div>
+    </div>`;
+  }
   let distributorSalesHtml = '';
   if (canViewDistributorSales) {
     distributorSalesHtml = `<div class="card">
@@ -4003,6 +4019,7 @@ async function reports() {
     </div>`;
   }
   document.getElementById('content').innerHTML = `
+    ${salesSummaryHtml}
     ${distributorSalesHtml}
     <div class="card"><h2>Best sellers</h2>
       <table><tr><th>Book</th><th>Barcode</th><th>Units sold</th><th>Revenue</th></tr>
@@ -4165,6 +4182,39 @@ function clearAuditFilters() {
     if (el) el.value = '';
   });
   loadAudit();
+}
+
+function renderSalesSummary(summary) {
+  if (!summary) return '<p class="hint">No sales summary available.</p>';
+  const money = value => Number(value || 0).toLocaleString('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const modes = summary.payment_modes || [];
+  return `
+    <div class="stats">
+      <div class="stat"><div class="num">${summary.books_sold}</div><div class="lbl">Books sold</div></div>
+      <div class="stat"><div class="num">&#8377;${money(summary.upi_total)}</div><div class="lbl">UPI sum (incl. Razorpay)</div></div>
+      <div class="stat"><div class="num">&#8377;${money(summary.total)}</div><div class="lbl">Total sum</div></div>
+      <div class="stat"><div class="num">${summary.invoice_count}</div><div class="lbl">Bills</div></div>
+    </div>
+    <div class="table-scroll"><table>
+      <tr><th>Payment mode</th><th>Amount</th></tr>
+      ${modes.map(m => `<tr><td>${esc(m.label)}</td><td>&#8377;${money(m.total)}</td></tr>`).join('')}
+      <tr><th>Total</th><td><strong>&#8377;${money(summary.total)}</strong></td></tr>
+    </table></div>`;
+}
+
+async function loadSalesSummary() {
+  const from = document.getElementById('summaryFrom').value;
+  const to = document.getElementById('summaryTo').value;
+  if (from && to && from > to) { toast('From date must not be after To date', 'error'); return; }
+  const params = new URLSearchParams();
+  if (from) params.set('frm', from);
+  if (to) params.set('to', to);
+  const query = params.toString();
+  state.salesSummary = await api('/api/reports/sales-summary' + (query ? '?' + query : ''));
+  document.getElementById('salesSummaryBody').innerHTML = renderSalesSummary(state.salesSummary);
 }
 
 function renderDistributorSalesRows(rows) {
