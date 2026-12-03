@@ -4276,16 +4276,6 @@ async function reports() {
     </div>
   </div>`;
 
-  const zoneBooksHtml = canViewZoneBooks ? `<div class="card report-card">
-    <div class="report-card-head"><h2>Books by zone</h2></div>
-    <p class="hint">Received and sold are all-time totals; left is current stock in the zone and its child locations. Click a zone to see counts by book.</p>
-    ${zones.length ? `<div class="toolbar"><label>Zone <select id="reportZoneBookSelect" onchange="reportZoneBookChange(this.value)">
-      ${zones.map(zone => `<option value="${zone.id}"${zone.id === selectedZoneId ? ' selected' : ''}>${esc(zone.name)}</option>`).join('')}
-    </select></label></div>
-    <div id="zoneBookReportBody">${zoneBooksError ? '<p class="hint">Could not load book details.</p>' : renderZoneBookBreakdown(initialZoneBooks)}</div>`
-    : '<p class="hint">No zones available for this account.</p>'}
-  </div>` : '';
-
   let salesSummaryHtml = '';
   if (canViewSalesSummary && salesSummary) {
     salesSummaryHtml = `<div class="card report-card">
@@ -4345,14 +4335,23 @@ async function reports() {
     <div id="distributorSalesTable">${renderDistributorSalesRows(distributorSales)}</div>
   </div>` : '';
 
+  const zoneBooksHtml = canViewZoneBooks ? `<div class="card report-card">
+    <div class="report-card-head"><h2>Books by zone</h2></div>
+    ${zones.length ? `<div class="toolbar"><label>Zone <select id="reportZoneBookSelect" onchange="reportZoneBookChange(this.value)">
+      ${zones.map(zone => `<option value="${zone.id}"${zone.id === selectedZoneId ? ' selected' : ''}>${esc(zone.name)}</option>`).join('')}
+    </select></label></div>
+    <div id="zoneBookReportBody">${zoneBooksError ? '<p class="hint">Could not load book details.</p>' : renderZoneBookBreakdown(initialZoneBooks)}</div>`
+    : '<p class="hint">No zones available for this account.</p>'}
+  </div>` : '';
+
   document.getElementById('content').innerHTML = `
     ${controlsHtml}
-    ${zoneBooksHtml}
     ${salesSummaryHtml}
     ${bestSellersHtml}
     ${locationsHtml}
     ${dailyHtml}
-    ${distributorSalesHtml}`;
+    ${distributorSalesHtml}
+    ${zoneBooksHtml}`;
   enhanceTableFilters();
 }
 
