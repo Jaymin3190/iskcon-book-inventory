@@ -1,4 +1,4 @@
-const state = { token: localStorage.getItem('tk') || '', user: null, activeTab: 'dashboard', books: [], scCountId: null, cart: [], distributorSales: [], locations: [], posDistributors: [], zones: [], zoneDistributors: [], auditRows: [], stockRows: [], damagedRows: [], payZoneAdmins: [], payPendingRows: [], payPendingPicked: new Set(), invoicePdf: null, dailyZoneDays: 14, salesSummary: null, reportBestSellers: [], reportPreset: 'this_month', reportFrom: '', reportTo: '' };
+const state = { token: localStorage.getItem('tk') || '', user: null, activeTab: 'dashboard', books: [], scCountId: null, cart: [], distributorSales: [], locations: [], posDistributors: [], zones: [], zoneDistributors: [], auditRows: [], stockRows: [], damagedRows: [], payZoneAdmins: [], payPendingRows: [], payPendingPicked: new Set(), invoicePdf: null, dailyZoneDays: 14, salesSummary: null, reportBestSellers: [], reportZoneId: null, reportPreset: 'this_month', reportFrom: '', reportTo: '' };
 
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
@@ -495,11 +495,13 @@ async function dashboard() {
   const zoneHtml = canViewZones ? `
     <div class="card">
       <h2>Zone overview</h2>
-      <p class="hint">Stock and sales for every zone. Select a zone to see its distributors and their bills.</p>
+      <p class="hint">Books taken counts received transfers (less reversals); books left is current stock in the zone and its child locations. Select a zone for its details.</p>
       <table class="zone-table">
-        <tr><th>Zone</th><th>Stock units</th><th>Stock value</th><th>Distributors</th><th>Bills</th><th>Revenue</th><th>Collected</th><th>Outstanding</th><th>Pending to temple</th><th>Cash</th><th>UPI</th><th>Razorpay</th></tr>
+        <tr><th>Zone</th><th>Books taken</th><th>Books sold</th><th>Books left</th><th>Stock value</th><th>Distributors</th><th>Bills</th><th>Revenue</th><th>Collected</th><th>Outstanding</th><th>Pending to temple</th><th>Cash</th><th>UPI</th><th>Razorpay</th></tr>
         ${zones.map(z => `<tr class="zone-row" onclick="zoneDetails(${z.id})">
           <td><strong>${esc(z.name)}</strong><span class="cart-book-barcode">${esc(z.code)}</span></td>
+          <td>${z.books_taken}</td>
+          <td>${z.books_sold}</td>
           <td>${z.stock_units}</td>
           <td>&#8377;${Number(z.stock_value || 0).toFixed(0)}</td>
           <td>${z.distributor_count}</td>
@@ -511,7 +513,7 @@ async function dashboard() {
           <td>&#8377;${Number(z.cash_total || 0).toFixed(2)}</td>
           <td>&#8377;${Number(z.upi_total || 0).toFixed(2)}</td>
           <td>&#8377;${Number(z.razorpay_total || 0).toFixed(2)}</td>
-        </tr>`).join('') || '<tr><td colspan="12" class="hint">No zones found.</td></tr>'}
+        </tr>`).join('') || '<tr><td colspan="14" class="hint">No zones found.</td></tr>'}
       </table>
     </div>` : '';
   document.getElementById('content').innerHTML = `
@@ -704,9 +706,10 @@ async function exportDashboardData(type) {
       endpoint: '/api/reports/zones',
       filename: 'zones',
       columns: [
-        ['code', 'Code'], ['name', 'Zone'], ['stock_units', 'Stock units'],
+        ['code', 'Code'], ['name', 'Zone'], ['books_taken', 'Books taken'],
+        ['books_sold', 'Books sold'], ['stock_units', 'Books left'],
         ['stock_value', 'Stock value'], ['distributor_count', 'Active distributors'],
-        ['invoice_count', 'Bills'], ['books_sold', 'Books sold'], ['revenue', 'Revenue'],
+        ['invoice_count', 'Bills'], ['revenue', 'Revenue'],
         ['cash_total', 'Cash'], ['upi_total', 'UPI'], ['razorpay_total', 'Razorpay'],
       ],
     },
@@ -755,13 +758,40 @@ function miniStat(label, value) {
   return `<div class="mini-stat"><div class="num">${value}</div><div class="lbl">${esc(label)}</div></div>`;
 }
 
+function renderZoneBookBreakdown(books) {
+  const rows = books.map(book => `<tr>
+      <td>${esc(book.title)}</td><td>${esc(book.barcode)}</td>
+      <td>${book.books_taken}</td><td>${book.books_sold}</td><td>${book.books_left}</td>
+    </tr>`).join('') || '<tr><td colspan="5" class="hint">No books have been taken, sold, or left at this zone.</td></tr>';
+  return `<div class="table-scroll"><table>
+    <tr><th>Book</th><th>Barcode</th><th>Taken</th><th>Sold</th><th>Left</th></tr>
+    ${rows}
+  </table></div>`;
+}
+
+async function reportZoneBookChange(zoneId) {
+  state.reportZoneId = Number(zoneId) || null;
+  const body = document.getElementById('zoneBookReportBody');
+  if (!body || !state.reportZoneId) return;
+  body.innerHTML = '<p class="hint">Loading book details…</p>';
+  try {
+    body.innerHTML = renderZoneBookBreakdown(
+      await api(`/api/reports/zones/${state.reportZoneId}/books`)
+    );
+  } catch (e) {
+    body.innerHTML = '<p class="hint">Could not load book details.</p>';
+    toast(e.message, 'error');
+  }
+}
+
 async function zoneDetails(zoneId) {
   const z = (state.zones || []).find(x => x.id === zoneId) || {};
-  let distributors, invoices;
+  let distributors, invoices, zoneBooks;
   try {
-    [distributors, invoices] = await Promise.all([
+    [distributors, invoices, zoneBooks] = await Promise.all([
       api('/api/reports/distributors?zone_id=' + zoneId),
       api('/api/reports/zones/' + zoneId + '/invoices'),
+      api('/api/reports/zones/' + zoneId + '/books'),
     ]);
   } catch (e) { toast(e.message, 'error'); return; }
   state.zoneDistributors = distributors;
@@ -789,10 +819,15 @@ async function zoneDetails(zoneId) {
       ${miniStat('UPI', '&#8377;' + Number(z.upi_total || 0).toFixed(2))}
       ${miniStat('Razorpay', '&#8377;' + Number(z.razorpay_total || 0).toFixed(2))}
       ${miniStat('Bills', z.invoice_count ?? invoices.length)}
+      ${miniStat('Books taken', z.books_taken ?? 0)}
       ${miniStat('Books sold', z.books_sold ?? 0)}
+      ${miniStat('Books left', z.stock_units ?? 0)}
       ${miniStat('Stock value', '&#8377;' + Number(z.stock_value || 0).toFixed(0))}
     </div>
     <p class="hint">Outstanding is what customers still owe the zone. Pending to temple is cash the zone collected but has not handed over yet &mdash; that is the amount collected from here in Payment In.</p>
+    <h4>Books by title</h4>
+    <p class="hint">Received and sold totals are all-time; left is current stock across this zone and its child locations.</p>
+    ${renderZoneBookBreakdown(zoneBooks)}
     <h4>Distributors / zone leaders</h4>
     <table>
       <tr><th>Distributor</th><th>Bills</th><th>Books sold</th><th>Cash</th><th>UPI</th><th>Razorpay</th><th>Credit</th><th>Revenue</th><th>Collected</th><th>Outstanding</th><th>Pending to temple</th><th>Last sale</th><th></th></tr>
@@ -4176,11 +4211,28 @@ async function reports() {
   const query = reportRangeQuery();
   const canViewDistributorSales = hasAnyRole('super_admin', 'zone_admin');
   const canViewSalesSummary = hasAnyRole('super_admin');
-  const [byBook, distributorSales, salesSummary] = await Promise.all([
+  const canViewZoneBooks = hasAnyRole('super_admin', 'zone_admin');
+  const [byBook, distributorSales, salesSummary, zones] = await Promise.all([
     canViewSalesSummary ? Promise.resolve([]) : api('/api/reports/sales-by-book?' + query),
     canViewDistributorSales ? api('/api/reports/distributor-sales?' + query) : Promise.resolve([]),
     canViewSalesSummary ? api('/api/reports/sales-summary?' + query) : Promise.resolve(null),
+    canViewZoneBooks ? api('/api/reports/zones') : Promise.resolve([]),
   ]);
+  state.zones = zones;
+  const selectedZoneId = zones.some(zone => zone.id === Number(state.reportZoneId))
+    ? Number(state.reportZoneId)
+    : zones[0]?.id;
+  state.reportZoneId = selectedZoneId || null;
+  let initialZoneBooks = [];
+  let zoneBooksError = false;
+  if (selectedZoneId) {
+    try {
+      initialZoneBooks = await api(`/api/reports/zones/${selectedZoneId}/books`);
+    } catch (e) {
+      zoneBooksError = true;
+      toast(e.message, 'error');
+    }
+  }
   state.salesSummary = salesSummary;
   state.distributorSales = distributorSales;
   state.reportBestSellers = canViewSalesSummary
@@ -4226,6 +4278,16 @@ async function reports() {
       <button class="action" onclick="applyReportPreset('this_month')">Reset</button>
     </div>
   </div>`;
+
+  const zoneBooksHtml = canViewZoneBooks ? `<div class="card report-card">
+    <div class="report-card-head"><h2>Books by zone</h2></div>
+    <p class="hint">Received and sold are all-time totals; left is current stock in the zone and its child locations. Click a zone to see counts by book.</p>
+    ${zones.length ? `<div class="toolbar"><label>Zone <select id="reportZoneBookSelect" onchange="reportZoneBookChange(this.value)">
+      ${zones.map(zone => `<option value="${zone.id}"${zone.id === selectedZoneId ? ' selected' : ''}>${esc(zone.name)}</option>`).join('')}
+    </select></label></div>
+    <div id="zoneBookReportBody">${zoneBooksError ? '<p class="hint">Could not load book details.</p>' : renderZoneBookBreakdown(initialZoneBooks)}</div>`
+    : '<p class="hint">No zones available for this account.</p>'}
+  </div>` : '';
 
   let salesSummaryHtml = '';
   if (canViewSalesSummary && salesSummary) {
@@ -4288,6 +4350,7 @@ async function reports() {
 
   document.getElementById('content').innerHTML = `
     ${controlsHtml}
+    ${zoneBooksHtml}
     ${salesSummaryHtml}
     ${bestSellersHtml}
     ${locationsHtml}

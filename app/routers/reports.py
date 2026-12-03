@@ -873,13 +873,29 @@ def zone_overview(db=Depends(get_db), user=Depends(require_roles("super_admin", 
                      JOIN invoice_items ii ON ii.invoice_id = i.id
                     WHERE i.status IN ('paid','partial','unpaid')
                     GROUP BY t.root_id
+               ),
+               stock_agg AS (
+                   SELECT t.root_id,
+                          COUNT(DISTINCT CASE WHEN s.qty > 0 THEN s.book_id END) AS stock_skus,
+                          COALESCE(SUM(s.qty),0) AS stock_units,
+                          COALESCE(SUM(s.qty * b.price),0) AS stock_value
+                     FROM tree t
+                     LEFT JOIN stock s ON s.location_id = t.id
+                     LEFT JOIN books b ON b.id = s.book_id
+                    GROUP BY t.root_id
+               ),
+               taken_agg AS (
+                   SELECT t.root_id,
+                          COALESCE(SUM(m.qty),0) AS books_taken
+                     FROM tree t
+                     JOIN stock_movements m ON m.location_id = t.id
+                    WHERE m.change_type IN ('TRANSFER_IN', 'TRANSFER_REVERSED_OUT')
+                    GROUP BY t.root_id
                )
              SELECT l.id, l.code, l.name,
-                    (SELECT COUNT(*) FROM stock s WHERE s.location_id = l.id AND s.qty > 0) AS stock_skus,
-                    (SELECT COALESCE(SUM(s.qty),0) FROM stock s WHERE s.location_id = l.id) AS stock_units,
-                    (SELECT COALESCE(SUM(s.qty * b.price),0)
-                       FROM stock s JOIN books b ON b.id = s.book_id
-                      WHERE s.location_id = l.id) AS stock_value,
+                    COALESCE(st.stock_skus,0) AS stock_skus,
+                    COALESCE(st.stock_units,0) AS stock_units,
+                    COALESCE(st.stock_value,0) AS stock_value,
                     (SELECT COUNT(*) FROM users u
                       WHERE u.zone_id = l.id AND u.is_active = 1
                         AND (u.role = 'distributor' OR (
@@ -897,9 +913,12 @@ def zone_overview(db=Depends(get_db), user=Depends(require_roles("super_admin", 
                     COALESCE(ia.upi_total,0) AS upi_total,
                     COALESCE(ia.razorpay_total,0) AS razorpay_total,
                     COALESCE(ia.ledger_total,0) AS ledger_total,
+                    COALESCE(ta.books_taken,0) AS books_taken,
                     COALESCE(sa.books_sold,0) AS books_sold
              FROM locations l
              LEFT JOIN invoice_agg ia ON ia.root_id = l.id
+             LEFT JOIN stock_agg st ON st.root_id = l.id
+             LEFT JOIN taken_agg ta ON ta.root_id = l.id
              LEFT JOIN sold_agg sa ON sa.root_id = l.id
              WHERE l.type = 'zone' AND l.id IN ({})
              ORDER BY l.name""".format(",".join("?" * len(ids)))
@@ -907,6 +926,64 @@ def zone_overview(db=Depends(get_db), user=Depends(require_roles("super_admin", 
     for row in rows:
         row["pending_cash"] = _pending_cash_to_temple(db, row["id"])
     return rows
+
+
+@router.get("/api/reports/zones/{zone_id}/books")
+def zone_books_report(
+    zone_id: int,
+    db=Depends(get_db),
+    user=Depends(require_roles("super_admin", "zone_admin")),
+):
+    zone = db.execute(
+        "SELECT id, type FROM locations WHERE id = ?", (zone_id,)
+    ).fetchone()
+    if not zone:
+        raise HTTPException(404, "Zone not found")
+    if zone["type"] != "zone":
+        raise HTTPException(400, "Location is not a zone")
+    if user["role"] != "super_admin" and user["zone_id"] != zone_id:
+        raise HTTPException(403, "Forbidden")
+
+    rows = db.execute(
+        """WITH RECURSIVE tree(id) AS (
+               SELECT ?
+               UNION ALL
+               SELECT l.id FROM locations l JOIN tree t ON l.parent_id = t.id
+           ),
+           taken AS (
+               SELECT m.book_id, SUM(m.qty) AS qty
+                 FROM stock_movements m JOIN tree t ON t.id = m.location_id
+                WHERE m.change_type IN ('TRANSFER_IN', 'TRANSFER_REVERSED_OUT')
+                GROUP BY m.book_id
+           ),
+           sold AS (
+               SELECT ii.book_id, SUM(ii.qty) AS qty
+                 FROM invoices i
+                 JOIN tree t ON t.id = i.location_id
+                 JOIN invoice_items ii ON ii.invoice_id = i.id
+                WHERE i.status IN ('paid','partial','unpaid')
+                GROUP BY ii.book_id
+           ),
+           remaining AS (
+               SELECT s.book_id, SUM(s.qty) AS qty
+                 FROM stock s JOIN tree t ON t.id = s.location_id
+                GROUP BY s.book_id
+           )
+           SELECT b.id AS book_id, b.title, b.barcode,
+                  COALESCE(taken.qty,0) AS books_taken,
+                  COALESCE(sold.qty,0) AS books_sold,
+                  COALESCE(remaining.qty,0) AS books_left
+             FROM books b
+             LEFT JOIN taken ON taken.book_id = b.id
+             LEFT JOIN sold ON sold.book_id = b.id
+             LEFT JOIN remaining ON remaining.book_id = b.id
+            WHERE COALESCE(taken.qty,0) != 0
+               OR COALESCE(sold.qty,0) != 0
+               OR COALESCE(remaining.qty,0) != 0
+            ORDER BY b.title, b.barcode""",
+        (zone_id,),
+    ).fetchall()
+    return [dict(row) for row in rows]
 
 
 @router.get("/api/reports/zones/{zone_id}/invoices")

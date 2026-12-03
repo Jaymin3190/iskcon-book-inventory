@@ -12,6 +12,7 @@ from app.routers.reports import (
     stock_summary_books,
     transfer_status_details,
     transfers_report,
+    zone_books_report,
     zone_overview,
 )
 
@@ -29,6 +30,7 @@ class ReportDetailsTests(unittest.TestCase):
                 (1, "WH", "Warehouse", "warehouse", None),
                 (2, "ZONE-A", "Zone A", "zone", 1),
                 (3, "ZONE-B", "Zone B", "zone", 1),
+                (4, "STORE-A", "Store A", "store", 2),
             ],
         )
         self.db.execute(
@@ -49,6 +51,19 @@ class ReportDetailsTests(unittest.TestCase):
         )
         self.db.execute(
             "INSERT INTO stock (book_id, location_id, qty) VALUES (1, 2, 5)"
+        )
+        self.db.execute(
+            "INSERT INTO stock (book_id, location_id, qty) VALUES (2, 4, 2)"
+        )
+        self.db.executemany(
+            """INSERT INTO stock_movements
+                   (book_id, location_id, qty, change_type, ref_type)
+               VALUES (?, ?, ?, ?, 'transfers')""",
+            [
+                (1, 2, 10, "TRANSFER_IN"),
+                (1, 2, -2, "TRANSFER_REVERSED_OUT"),
+                (2, 4, 3, "TRANSFER_IN"),
+            ],
         )
         self.db.executemany(
             """INSERT INTO invoices
@@ -218,6 +233,36 @@ class ReportDetailsTests(unittest.TestCase):
         zone_admin = {"role": "zone_admin", "zone_id": 2}
         zone_sales = distributor_sales_report(db=self.db, user=zone_admin)
         self.assertEqual([sale["invoice_number"] for sale in zone_sales], ["INV-A"])
+
+    def test_zone_overview_counts_received_taken_sold_and_remaining_books(self):
+        zones = {row["id"]: row for row in zone_overview(db=self.db, user=self.super_admin)}
+
+        self.assertEqual(zones[2]["books_taken"], 11)
+        self.assertEqual(zones[2]["books_sold"], 2)
+        self.assertEqual(zones[2]["stock_units"], 7)
+        self.assertEqual(zones[3]["books_taken"], 0)
+        self.assertEqual(zones[3]["stock_units"], 0)
+
+    def test_zone_book_report_breaks_taken_sold_and_left_down_by_book(self):
+        books = {
+            row["book_id"]: row
+            for row in zone_books_report(2, db=self.db, user=self.super_admin)
+        }
+
+        self.assertEqual(
+            (books[1]["books_taken"], books[1]["books_sold"], books[1]["books_left"]),
+            (8, 2, 5),
+        )
+        self.assertEqual(
+            (books[2]["books_taken"], books[2]["books_sold"], books[2]["books_left"]),
+            (3, 0, 2),
+        )
+
+    def test_zone_book_report_is_limited_to_the_zone_admins_zone(self):
+        with self.assertRaises(HTTPException) as raised:
+            zone_books_report(3, db=self.db, user=self.zone_admin)
+
+        self.assertEqual(raised.exception.status_code, 403)
 
 
 if __name__ == "__main__":
