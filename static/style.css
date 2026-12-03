@@ -489,6 +489,7 @@ tr.clickable-row:hover td { background: #f2e4d1; }
 .upi-qr-panel p { color: #6b5a3a; font-size: 13px; margin-bottom: 8px; }
 .upi-qr-panel img { display: block; width: min(100%, 360px); height: auto; margin: 0 auto; }
 .upi-qr-panel a { display: inline-block; margin-top: 8px; }
+.zone-qr-preview { display: block; width: min(100%, 240px); height: auto; margin: 8px 0 12px; }
 .kbd { background: #eee4cf; border: 1px solid #d8c9a8; border-radius: 4px; padding: 1px 6px; font-size: 11px; }
 
 #scanBox input { font-family: Consolas, monospace; }

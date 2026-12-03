@@ -1604,6 +1604,7 @@ async function pos() {
       <p id="payAmountHint" class="hint"></p>
       <div id="upiQrPanel" class="upi-qr-panel" hidden>
         <p>Scan this UPI QR code to pay. Save the invoice after payment.</p>
+        <p class="hint">If this zone has no QR configured, the default QR is used.</p>
         <img src="/upi-qr.jpeg" alt="ISKCON Jamnagar Books and Gifts UPI payment QR code">
       </div>
       <div id="razorpayInfo" class="upi-qr-panel" hidden>
@@ -1714,6 +1715,19 @@ function toggleUpiQr() {
   const modeSelect = document.getElementById('payMode');
   const mode = modeSelect ? modeSelect.value : 'cash';
   if (panel) panel.hidden = mode !== 'upi';
+  const qrImage = panel?.querySelector('img');
+  const billingLocation = document.getElementById('billLoc');
+  const locationId = billingLocation ? billingLocation.value : state.user?.zone_id;
+  if (qrImage) {
+    const source = locationId
+      ? `/api/locations/${encodeURIComponent(locationId)}/upi-qr`
+      : '/upi-qr.jpeg';
+    if (qrImage.dataset.locationId !== String(locationId || '') || qrImage.dataset.source !== source) {
+      qrImage.src = source;
+      qrImage.dataset.locationId = String(locationId || '');
+      qrImage.dataset.source = source;
+    }
+  }
   if (razorpayInfo) razorpayInfo.hidden = mode !== 'razorpay';
   const amountInput = document.getElementById('payAmountReceived');
   if (amountInput) amountInput.disabled = !billingCollectsCash();
@@ -4887,6 +4901,14 @@ async function locationForm(locationId = null) {
   const excluded = l ? locationDescendants(rows, l.id) : new Set();
   const parents = rows.filter(x => !excluded.has(x.id));
   const type = l?.type || 'warehouse';
+  const qrStatus = l?.type === 'zone'
+    ? await api(`/api/locations/${l.id}/upi-qr/status`)
+    : null;
+  const qrStatusText = qrStatus?.has_custom_qr
+    ? 'This zone has a custom QR uploaded.'
+    : qrStatus?.has_zone_default_qr
+      ? 'This zone uses its supplied QR image. Uploading a custom QR will override it.'
+      : 'No zone QR is set; the general default QR is used.';
   openModal(`<h3>${l ? 'Edit location — ' + esc(l.name) : 'New location'}</h3>
     <div class="form-grid">
       <div class="form-row"><label>Code *</label><input id="lCode" placeholder="e.g. Z3" value="${esc(l?.code || '')}"></div>
@@ -4898,7 +4920,45 @@ async function locationForm(locationId = null) {
         <select id="lParent"><option value="">— none —</option>${parents.map(p => `<option value="${p.id}" ${String(l?.parent_id) === String(p.id) ? 'selected' : ''}>${esc(p.name)} (${esc(p.type)})</option>`).join('')}</select>
       </div>
     </div>
+    ${l?.type === 'zone' ? `<hr>
+      <h4>UPI Direct QR</h4>
+      <p class="hint">${qrStatusText} Upload a JPEG, PNG, or WebP image up to 5 MB.</p>
+      <img class="zone-qr-preview" src="/api/locations/${l.id}/upi-qr?v=${Date.now()}" alt="UPI QR preview for ${esc(l.name)}">
+      <div class="form-row"><input id="zoneQrFile" type="file" accept="image/jpeg,image/png,image/webp"></div>
+      <button class="primary" onclick="locationUploadQr(${l.id})">Upload zone QR</button>
+      <button class="action" onclick="locationRemoveQr(${l.id})"${qrStatus.has_custom_qr ? '' : ' disabled'}>Remove custom override</button>
+    ` : ''}
     <button class="primary" onclick="locationSave(${l ? l.id : 'null'})">${l ? 'Save changes' : 'Create'}</button>`);
+}
+
+async function locationUploadQr(locationId) {
+  const file = document.getElementById('zoneQrFile')?.files[0];
+  if (!file) { toast('Choose a QR image to upload', 'error'); return; }
+  try {
+    const headers = { 'Content-Type': file.type };
+    if (state.token) headers.Authorization = 'Bearer ' + state.token;
+    const response = await fetch(`/api/locations/${locationId}/upi-qr`, {
+      method: 'PUT',
+      headers,
+      body: file,
+    });
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 401) { logout(); throw new Error('Session expired'); }
+    if (!response.ok) throw new Error(data.detail || response.statusText);
+    toast('Zone UPI QR updated', 'success');
+    closeModal();
+    refreshCurrent();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function locationRemoveQr(locationId) {
+  if (!confirm("Remove the custom QR and restore this zone's configured QR?")) return;
+  try {
+    await api(`/api/locations/${locationId}/upi-qr`, { method: 'DELETE' });
+    toast('Zone default UPI QR restored', 'success');
+    closeModal();
+    refreshCurrent();
+  } catch (e) { toast(e.message, 'error'); }
 }
 
 async function locationSave(locationId) {

@@ -84,6 +84,22 @@ because the free tier restricts outbound requests, which would leave the server
 unable to reach the geocoder. If the device refuses location, the bill is still
 saved, just without a bill area.
 
+## Zone-specific UPI Direct QR codes
+
+Super admins can edit a zone from **Locations** and upload a JPEG, PNG, or WebP
+QR image (up to 5 MB). POS displays that zone's QR for UPI Direct payments,
+including sales attributed to locations beneath the zone. If a zone has no
+custom QR, POS uses `static/Temple.jpeg` for Temple Zone,
+`static/Niradhar.jpeg` for Niradhar Ashram, and `static/Gokulnagar.jpeg` for
+Gokul Nagar; all other zones use the existing `static/upi-qr.jpeg` default.
+Use **Remove custom override** in the zone editor to restore that zone's
+supplied/default QR.
+
+Uploaded images are stored in the `payment_qrs` directory beside
+`DATABASE_PATH`, so they persist outside the checkout when the database is
+configured outside the project. Include that directory in backups along with
+the database.
+
 ## Razorpay UPI QR payments
 
 Enable Razorpay's QR Codes feature for the account, then add the three
