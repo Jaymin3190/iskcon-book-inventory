@@ -191,6 +191,10 @@ class InvoiceEditIn(BaseModel):
     items: Optional[list[InvoiceEditItemIn]] = None
 
 
+class InvoiceDistributorIn(BaseModel):
+    distributor_id: Optional[int] = None
+
+
 @router.get("/invoices")
 def list_invoices(db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin", "distributor", "temple"))):
     ids = invoice_location_ids(db, user)
@@ -509,6 +513,66 @@ def get_invoice(invoice_id: int, db=Depends(get_db), user=Depends(require_roles(
         ).fetchone()
     )
     return data
+
+
+@router.patch("/invoices/{invoice_id}/distributor")
+def assign_invoice_distributor(
+    invoice_id: int,
+    data: InvoiceDistributorIn,
+    db=Depends(get_db),
+    user=Depends(require_roles("super_admin")),
+):
+    invoice = db.execute(
+        """SELECT i.id, i.invoice_number, i.location_id, i.distributor_id,
+                  i.status, l.type AS location_type
+             FROM invoices i JOIN locations l ON l.id = i.location_id
+            WHERE i.id = ?""",
+        (invoice_id,),
+    ).fetchone()
+    if not invoice:
+        raise HTTPException(404, "Invoice not found")
+    if invoice["status"] not in INVOICE_SETTLED_STATUSES:
+        raise HTTPException(409, "Only settled invoices can be assigned to a distributor")
+
+    distributor = None
+    if data.distributor_id is not None:
+        distributor = db.execute(
+            """SELECT id, name, role, zone_id FROM users
+                WHERE id = ? AND role IN ('distributor', 'zone_admin') AND is_active = 1""",
+            (data.distributor_id,),
+        ).fetchone()
+        if not distributor:
+            raise HTTPException(400, "Select an active distributor or zone leader")
+        if (
+            invoice["location_type"] != "warehouse"
+            and distributor["zone_id"] != invoice["location_id"]
+        ):
+            raise HTTPException(400, "The distributor or zone leader must belong to the billing zone")
+
+    previous_id = invoice["distributor_id"]
+    if previous_id == data.distributor_id:
+        return {
+            "id": invoice_id,
+            "distributor_id": previous_id,
+            "distributor_name": distributor["name"] if distributor else None,
+        }
+
+    db.execute(
+        "UPDATE invoices SET distributor_id = ? WHERE id = ?",
+        (data.distributor_id, invoice_id),
+    )
+    new_name = distributor["name"] if distributor else None
+    log_audit(
+        db, user["id"], "INVOICE_DISTRIBUTOR_ASSIGNMENT", "invoices", invoice_id,
+        f"{invoice['invoice_number']} distributor changed from {previous_id or 'none'} "
+        f"to {data.distributor_id or 'none'}",
+        user["username"],
+    )
+    return {
+        "id": invoice_id,
+        "distributor_id": data.distributor_id,
+        "distributor_name": new_name,
+    }
 
 
 @router.patch("/invoices/{invoice_id}")

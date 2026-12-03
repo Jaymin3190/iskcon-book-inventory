@@ -2845,7 +2845,7 @@ async function invoiceDetail(invoiceId) {
       <tr><th>Bill area</th><td>${hasLocation
         ? `${esc(inv.area_name || 'Area name unavailable')} · <a href="${mapUrl}" target="_blank" rel="noopener noreferrer">View on map</a>`
         : 'Not captured'}</td></tr>
-      ${inv.distributor_name ? `<tr><th>Distributor / zone leader</th><td>${esc(inv.distributor_name)} (due to zone)</td></tr>` : ''}
+      ${inv.distributor_name ? `<tr><th>Credited distributor / zone leader</th><td>${esc(inv.distributor_name)}</td></tr>` : ''}
       <tr><th>Payment</th><td>${esc(inv.payment_mode.toUpperCase())}${inv.payment_ref ? ' · ' + esc(inv.payment_ref) : ''}</td></tr>
       <tr><th>Status</th><td><span class="badge ${esc(inv.status)}">${esc(invoiceStatusLabel(inv))}</span></td></tr>
       ${inv.handed_over ? '<tr><th>Cash handover</th><td>Included in a payment-in receipt</td></tr>' : ''}
@@ -2867,11 +2867,56 @@ async function invoiceDetail(invoiceId) {
     <div class="toolbar" style="margin-top:14px">
       ${settled ? `<button class="action" onclick="downloadInvoicePdf(${inv.id})">PDF</button>` : ''}
       ${settled ? `<button class="action" onclick="shareInvoice(${inv.id})">Share</button>` : ''}
+      ${hasRole('super_admin') && settled ? `<button class="action" onclick="invoiceAssignDistributor(${inv.id})">Assign distributor</button>` : ''}
       ${canEditInvoice(inv) ? `<button class="action" onclick="invoiceEdit(${inv.id})">Edit</button>` : ''}
       ${canReceiveInvoicePayment(inv) ? `<button class="primary" onclick="invoiceReceivePayment(${inv.id})">Receive payment</button>` : ''}
       ${inv.status === 'pending' ? `<button class="action" onclick="checkInvoicePayment(${inv.id})">Check payment</button>` : ''}
       <button class="action" onclick="invoiceList()">Back</button>
     </div>`);
+}
+
+async function invoiceAssignDistributor(invoiceId) {
+  try {
+    const [inv, users, locations] = await Promise.all([
+      api('/api/pos/invoices/' + invoiceId),
+      api('/api/users'),
+      api('/api/locations'),
+    ]);
+    const location = locations.find(item => item.id === inv.location_id);
+    const eligible = users.filter(user =>
+      ['distributor', 'zone_admin'].includes(user.role)
+      && (location?.type === 'warehouse' || user.zone_id === inv.location_id)
+    );
+    const current = users.find(user => user.id === inv.distributor_id);
+    if (current && !eligible.some(user => user.id === current.id)) eligible.push(current);
+    openModal(`<h3>Assign distributor to ${esc(inv.invoice_number)}</h3>
+      <p class="hint">This updates sales attribution only. The invoice amount and recorded customer payment will not change.</p>
+      <div class="form-row"><label>Distributor / zone leader</label>
+        <select id="invoiceDistributorSelect">
+          <option value="">Walk-in / not assigned</option>
+          ${eligible.map(user => `<option value="${user.id}"${user.id === inv.distributor_id ? ' selected' : ''}>${esc(user.name)}${user.role === 'zone_admin' ? ' (zone leader)' : ''}${user.is_active ? '' : ' (inactive)'}</option>`).join('')}
+        </select>
+      </div>
+      <div class="toolbar" style="margin-top:16px">
+        <button class="primary" onclick="invoiceAssignDistributorSave(${inv.id})">Save attribution</button>
+        <button class="action" onclick="invoiceDetail(${inv.id})">Cancel</button>
+      </div>`);
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function invoiceAssignDistributorSave(invoiceId) {
+  const select = document.getElementById('invoiceDistributorSelect');
+  if (!select) return;
+  const selected = select.options[select.selectedIndex]?.text || 'Walk-in / not assigned';
+  if (!confirm(`Set invoice #${invoiceId} distributor attribution to "${selected}"? The recorded payment will not change.`)) return;
+  try {
+    await api(`/api/pos/invoices/${invoiceId}/distributor`, {
+      method: 'PATCH',
+      body: { distributor_id: select.value ? Number(select.value) : null },
+    });
+    toast('Invoice distributor attribution updated', 'success');
+    await invoiceDetail(invoiceId);
+  } catch (e) { toast(e.message, 'error'); }
 }
 
 async function invoiceReceivePayment(invoiceId) {
@@ -4632,6 +4677,7 @@ function exportDistributorSales() {
 const AUDIT_ACTION_LABELS = {
   LOGIN: 'Signed in',
   INVOICE_CREATE: 'Sale billed',
+  INVOICE_DISTRIBUTOR_ASSIGNMENT: 'Invoice distributor attribution changed',
   INVOICE_DELETE: 'Invoice deleted',
   BOOK_CREATE: 'Book added',
   BOOK_UPDATE: 'Book updated',
