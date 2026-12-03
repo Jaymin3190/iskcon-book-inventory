@@ -38,6 +38,7 @@ class LocationUpiQrTests(unittest.TestCase):
                 (6, "OTHER", "Other Zone", "zone", 1),
                 (7, "PP", "Patel Park", "zone", 1),
                 (8, "BS", "Base Students", "zone", 1),
+                (9, "TM", "Temple Mataji Zone", "zone", 1),
             ],
         )
         self.db.execute(
@@ -54,6 +55,7 @@ class LocationUpiQrTests(unittest.TestCase):
         (self.static_dir / "upi-qr.jpeg").write_bytes(b"default")
         for filename in (
             "TempleMataji.jpeg",
+            "Temple.jpeg",
             "Niradhar.jpeg",
             "Gokulnagar.jpeg",
             "PatelPark.jpeg",
@@ -73,7 +75,7 @@ class LocationUpiQrTests(unittest.TestCase):
 
     def test_default_qr_is_used_until_a_zone_override_is_uploaded(self):
         default = locations.get_upi_qr(2, db=self.db)
-        self.assertEqual(Path(default.path), self.static_dir / "TempleMataji.jpeg")
+        self.assertEqual(Path(default.path), self.static_dir / "Temple.jpeg")
 
         asyncio.run(
             locations.upload_upi_qr(
@@ -94,11 +96,12 @@ class LocationUpiQrTests(unittest.TestCase):
 
     def test_seeded_zone_images_are_selected_by_location_code(self):
         expected = {
-            2: "TempleMataji.jpeg",
+            2: "Temple.jpeg",
             3: "Niradhar.jpeg",
             4: "Gokulnagar.jpeg",
             7: "PatelPark.jpeg",
             8: "Base.jpeg",
+            9: "TempleMataji.jpeg",
         }
 
         for location_id, filename in expected.items():
@@ -125,7 +128,7 @@ class LocationUpiQrTests(unittest.TestCase):
 
         self.assertEqual(
             Path(locations.get_upi_qr(2, db=self.db).path),
-            self.static_dir / "TempleMataji.jpeg",
+            self.static_dir / "Temple.jpeg",
         )
         self.assertFalse(locations.get_upi_qr_status(2, db=self.db, user=self.admin)["has_custom_qr"])
 

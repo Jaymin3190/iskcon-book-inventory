@@ -14,11 +14,14 @@ router = APIRouter(prefix="/api/locations", tags=["locations"])
 QR_EXTENSIONS = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
 MAX_QR_SIZE = 5 * 1024 * 1024
 ZONE_DEFAULT_QRS = {
-    "TZ": "TempleMataji.jpeg",
+    "TZ": "Temple.jpeg",
     "NA": "Niradhar.jpeg",
     "GN": "Gokulnagar.jpeg",
     "PP": "PatelPark.jpeg",
     "BS": "Base.jpeg",
+}
+ZONE_DEFAULT_QR_NAMES = {
+    "templemataji": "TempleMataji.jpeg",
 }
 
 
@@ -86,8 +89,17 @@ def _zone_qr_path(zone_id):
 
 
 def _default_zone_qr_path(db, zone_id):
-    row = db.execute("SELECT code FROM locations WHERE id = ?", (zone_id,)).fetchone()
+    row = db.execute(
+        "SELECT code, name FROM locations WHERE id = ?", (zone_id,)
+    ).fetchone()
     filename = ZONE_DEFAULT_QRS.get(row["code"]) if row else None
+    if row and filename is None:
+        normalized_name = "".join(
+            character for character in row["name"].lower() if character.isalnum()
+        )
+        if normalized_name.endswith("zone"):
+            normalized_name = normalized_name[:-4]
+        filename = ZONE_DEFAULT_QR_NAMES.get(normalized_name)
     path = STATIC_DIR / filename if filename else None
     return path if path and path.is_file() else None
 
