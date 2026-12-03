@@ -114,6 +114,23 @@ class LocationUpiQrTests(unittest.TestCase):
 
         self.assertEqual(Path(response.path), self.static_dir / "upi-qr.jpeg")
 
+    def test_png_content_is_accepted_when_file_type_reports_jpeg(self):
+        image = b"\x89PNG\r\n\x1a\nzone QR"
+
+        asyncio.run(
+            locations.upload_upi_qr(
+                2,
+                UploadRequest("image/jpeg", image),
+                db=self.db,
+                user=self.admin,
+            )
+        )
+
+        self.assertEqual(
+            (self.qr_dir / "zone-2.png").read_bytes(),
+            image,
+        )
+
     def test_removing_zone_override_restores_default_qr(self):
         asyncio.run(
             locations.upload_upi_qr(

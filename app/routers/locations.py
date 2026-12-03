@@ -88,6 +88,16 @@ def _zone_qr_path(zone_id):
     return None
 
 
+def _image_extension(image):
+    if image.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if image.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if len(image) >= 12 and image.startswith(b"RIFF") and image[8:12] == b"WEBP":
+        return ".webp"
+    return None
+
+
 def _default_zone_qr_path(db, zone_id):
     row = db.execute(
         "SELECT code, name FROM locations WHERE id = ?", (zone_id,)
@@ -152,9 +162,6 @@ async def upload_upi_qr(
     if row["type"] != "zone":
         raise HTTPException(400, "UPI QR codes can only be set for zones")
 
-    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-    if content_type not in QR_EXTENSIONS:
-        raise HTTPException(415, "Upload a JPEG, PNG, or WebP image")
     content_length = request.headers.get("content-length")
     if content_length and content_length.isdigit() and int(content_length) > MAX_QR_SIZE:
         raise HTTPException(413, "QR image must be 5 MB or smaller")
@@ -165,19 +172,9 @@ async def upload_upi_qr(
         if len(content) > MAX_QR_SIZE:
             raise HTTPException(413, "QR image must be 5 MB or smaller")
     image = bytes(content)
-    extension = QR_EXTENSIONS[content_type]
-    valid_image = (
-        (extension == ".jpg" and image.startswith(b"\xff\xd8\xff"))
-        or (extension == ".png" and image.startswith(b"\x89PNG\r\n\x1a\n"))
-        or (
-            extension == ".webp"
-            and len(image) >= 12
-            and image.startswith(b"RIFF")
-            and image[8:12] == b"WEBP"
-        )
-    )
-    if not valid_image:
-        raise HTTPException(400, "The file content does not match its image type")
+    extension = _image_extension(image)
+    if extension is None:
+        raise HTTPException(400, "Upload a valid JPEG, PNG, or WebP image")
 
     PAYMENT_QR_DIR.mkdir(parents=True, exist_ok=True)
     target = PAYMENT_QR_DIR / f"zone-{location_id}{extension}"
