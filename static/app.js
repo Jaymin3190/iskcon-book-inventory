@@ -164,6 +164,48 @@ function applyTableFilter(table) {
   bar.hidden = rows.length === 0;
   count.textContent = query ? `${shown} of ${rows.length}` : `${rows.length} ${rows.length === 1 ? 'row' : 'rows'}`;
   clear.hidden = !query;
+  updateTableTopScrolls();
+}
+
+function updateTableTopScrolls() {
+  document.querySelectorAll('.table-top-scroll').forEach(top => {
+    const wrapper = top.nextElementSibling;
+    const spacer = top.firstElementChild;
+    if (!wrapper || !wrapper.classList.contains('table-scroll') || !spacer) return;
+    const overflow = wrapper.scrollWidth > wrapper.clientWidth + 1;
+    top.hidden = !overflow;
+    wrapper.classList.toggle('has-top-scroll', overflow);
+    if (!overflow) return;
+    spacer.style.width = `${wrapper.scrollWidth}px`;
+    top.scrollLeft = wrapper.scrollLeft;
+  });
+}
+
+function setupTableTopScrolls(root) {
+  root.querySelectorAll('.table-scroll').forEach(wrapper => {
+    if (wrapper._topScroll && wrapper._topScroll.isConnected) return;
+    const top = document.createElement('div');
+    top.className = 'table-top-scroll';
+    top.setAttribute('role', 'region');
+    top.setAttribute('aria-label', 'Scroll table horizontally');
+    const spacer = document.createElement('div');
+    spacer.className = 'table-top-scroll-spacer';
+    top.appendChild(spacer);
+    wrapper.parentNode.insertBefore(top, wrapper);
+    wrapper._topScroll = top;
+
+    // Keep the top scrollbar and the table in step in both directions.
+    let syncing = false;
+    const sync = (source, target) => {
+      if (syncing) return;
+      syncing = true;
+      target.scrollLeft = source.scrollLeft;
+      syncing = false;
+    };
+    top.addEventListener('scroll', () => sync(top, wrapper));
+    wrapper.addEventListener('scroll', () => sync(wrapper, top));
+  });
+  updateTableTopScrolls();
 }
 
 function enhanceTableFilters() {
@@ -176,8 +218,12 @@ function enhanceTableFilters() {
       tableFilterBar(table);
       applyTableFilter(table);
     });
+    setupTableTopScrolls(root);
   });
+  updateTableTopScrolls();
 }
+
+window.addEventListener('resize', updateTableTopScrolls);
 
 const RENDER = { dashboard, books, stock, transfers: renderTransfers, purchases, returns: renderReturns, pos, payments, reports, finance, audit, users, locations };
 
@@ -2633,42 +2679,6 @@ function canReceiveInvoicePayment(inv) {
   return Number(inv.balance_due || 0) > 0;
 }
 
-function updateInvoiceHistoryScrollbar() {
-  const topScroll = document.getElementById('invoiceHistoryTopScroll');
-  const tableScroll = document.getElementById('invoiceHistoryTable');
-  const spacer = topScroll?.firstElementChild;
-  if (!topScroll || !tableScroll || !spacer) return;
-  spacer.style.width = `${tableScroll.scrollWidth}px`;
-  topScroll.scrollLeft = tableScroll.scrollLeft;
-}
-
-function setupInvoiceHistoryScrollbar() {
-  const tableScroll = document.getElementById('invoiceHistoryTable');
-  if (!tableScroll) return;
-
-  const topScroll = document.createElement('div');
-  topScroll.id = 'invoiceHistoryTopScroll';
-  topScroll.className = 'table-scroll invoice-history-top-scroll';
-  topScroll.setAttribute('role', 'region');
-  topScroll.setAttribute('aria-label', 'Scroll invoice history horizontally');
-  const spacer = document.createElement('div');
-  spacer.className = 'invoice-history-scroll-spacer';
-  topScroll.appendChild(spacer);
-  tableScroll.parentNode.insertBefore(topScroll, tableScroll);
-
-  let syncing = false;
-  const syncScroll = (source, target) => {
-    if (syncing) return;
-    syncing = true;
-    target.scrollLeft = source.scrollLeft;
-    syncing = false;
-  };
-  topScroll.addEventListener('scroll', () => syncScroll(topScroll, tableScroll));
-  tableScroll.addEventListener('scroll', () => syncScroll(tableScroll, topScroll));
-  updateInvoiceHistoryScrollbar();
-  window.addEventListener('resize', updateInvoiceHistoryScrollbar);
-}
-
 async function invoiceList() {
   const rows = await api('/api/pos/invoices');
   const canDeleteAny = hasAnyRole('super_admin', 'zone_admin');
@@ -2677,7 +2687,7 @@ async function invoiceList() {
       <button class="primary" onclick="invoiceBulkCollect()">Collect from distributor / leader</button>
     </div>` : ''}
     <p class="hint">Super admins see every bill. Zone admins see bills for their own zone only. Distributors see bills credited to them.</p>
-    <div id="invoiceHistoryTable" class="table-scroll invoice-history-table-scroll"><table>
+    <div id="invoiceHistoryTable" class="table-scroll"><table>
       <tr><th>Invoice</th><th>Date</th><th>Billed by</th><th>Location</th><th>Bill area</th><th>Customer</th><th>Payment</th><th>Status</th><th>Total</th><th>Received</th><th>Due</th><th>Actions</th></tr>
       ${rows.map(i => `<tr class="clickable-row" onclick="rowOpen(event, 'invoiceDetail', ${i.id})">
         <td>${esc(i.invoice_number)}</td><td>${esc(formatAuditTime(i.created_at))}</td><td>${esc(i.cashier_name || '—')}</td><td>${esc(i.location_name)}</td>
@@ -2686,7 +2696,6 @@ async function invoiceList() {
         <td>${['paid', 'partial', 'unpaid'].includes(i.status) ? `<button class="action" onclick="downloadInvoicePdf(${i.id})">PDF</button>` : ''}${canEditInvoice(i) ? `<button class="action" onclick="invoiceEdit(${i.id})">Edit</button>` : ''}${canReceiveInvoicePayment(i) ? `<button class="action" onclick="invoiceReceivePayment(${i.id})">Receive payment</button>` : ''}${i.status === 'pending' ? `<button class="action" onclick="checkInvoicePayment(${i.id})">Check payment</button>` : ''}${i.status !== 'pending' && (canDeleteAny || (state.user.role !== 'distributor' && i.cashier_id === state.user.id)) ? `<button class="danger" onclick="event.stopPropagation(); invoiceDelete(${i.id})">Delete</button>` : ''}</td>
       </tr>`).join('') || '<tr><td colspan="12" class="hint">No invoices yet.</td></tr>'}
     </table></div>`);
-  setupInvoiceHistoryScrollbar();
 }
 
 async function invoiceDetail(invoiceId) {
