@@ -20,6 +20,7 @@ class SalesSummaryTests(unittest.TestCase):
             [
                 (1, "WH", "Warehouse", "warehouse", None),
                 (2, "ZONE-A", "Zone A", "zone", 1),
+                (3, "ZONE-B", "Zone B", "zone", 1),
             ],
         )
         self.db.executemany(
@@ -49,24 +50,28 @@ class SalesSummaryTests(unittest.TestCase):
             3, "INV-QR", "upi", 500, 3, "2026-11-12 10:00:00",
             razorpay_qr_code_id="qr_test",
         )
-        self._invoice(4, "INV-CARD", "card", 100, 1, "2026-11-13 10:00:00")
+        self._invoice(
+            4, "INV-CARD", "card", 100, 1, "2026-11-13 10:00:00", location_id=3
+        )
         self._invoice(5, "INV-LEDGER", "ledger", 400, 2, "2026-11-14 10:00:00")
-        # Outside the test range, must not be counted.
+        # Outside the test range, must not be counted in current totals.
         self._invoice(6, "INV-OLD", "cash", 999, 9, "2026-10-01 10:00:00")
+        # Falls in the seven days immediately before 10-16.
+        self._invoice(7, "INV-PREV", "cash", 100, 1, "2026-11-07 10:00:00")
         self.db.commit()
 
     def tearDown(self):
         self.db.close()
 
     def _invoice(self, invoice_id, number, payment_mode, total, qty, created_at,
-                 razorpay_qr_code_id=None):
+                 razorpay_qr_code_id=None, location_id=2):
         self.db.execute(
             """INSERT INTO invoices
                    (id, invoice_number, location_id, payment_mode, status, subtotal,
                     discount, total, cashier_id, created_at, razorpay_qr_code_id)
-               VALUES (?, ?, 2, ?, 'paid', ?, 0, ?, 1, ?, ?)""",
-            (invoice_id, number, payment_mode, total, total, created_at,
-             razorpay_qr_code_id),
+               VALUES (?, ?, ?, ?, 'paid', ?, 0, ?, 1, ?, ?)""",
+            (invoice_id, number, location_id, payment_mode, total, total,
+             created_at, razorpay_qr_code_id),
         )
         self.db.execute(
             """INSERT INTO invoice_items
@@ -88,11 +93,21 @@ class SalesSummaryTests(unittest.TestCase):
         self.assertEqual(result["card_total"], 100)
         self.assertEqual(result["ledger_total"], 400)
         self.assertEqual(result["total"], 1500)
-        modes = {m["mode"]: m["total"] for m in result["payment_modes"]}
+        self.assertEqual(result["average_bill"], 300)
+        modes = {m["mode"]: m for m in result["payment_modes"]}
         self.assertEqual(
-            modes,
+            {key: value["total"] for key, value in modes.items()},
             {"cash": 200, "upi": 300, "card": 100, "razorpay": 500, "ledger": 400},
         )
+        self.assertEqual(modes["cash"]["percent"], 13.33)
+        self.assertEqual(modes["upi"]["percent"], 20.0)
+        self.assertEqual(modes["card"]["percent"], 6.67)
+        self.assertEqual(modes["razorpay"]["percent"], 33.33)
+        self.assertEqual(modes["ledger"]["percent"], 26.67)
+
+        self.assertEqual(result["top_book"]["title"], "Bhagavad-gita")
+        self.assertEqual(result["top_book"]["qty_sold"], 9)
+        self.assertEqual(result["best_sellers"][0]["revenue"], 1500)
 
     def test_sales_summary_respects_the_date_range(self):
         result = sales_summary_report(
@@ -104,6 +119,50 @@ class SalesSummaryTests(unittest.TestCase):
         self.assertEqual(result["upi_total"], 800)
         self.assertEqual(result["total"], 800)
 
+    def test_sales_summary_includes_previous_period_totals(self):
+        result = sales_summary_report(
+            frm="2026-11-10", to="2026-11-14", db=self.db, user=self.super_admin
+        )
+
+        self.assertEqual(result["previous"]["from"], "2026-11-05")
+        self.assertEqual(result["previous"]["to"], "2026-11-09")
+        self.assertEqual(result["previous"]["invoice_count"], 1)
+        self.assertEqual(result["previous"]["books_sold"], 1)
+        self.assertEqual(result["previous"]["total"], 100)
+        self.assertEqual(result["previous"]["upi_total"], 0)
+
+    def test_sales_summary_location_breakdown_compares_zones(self):
+        result = sales_summary_report(
+            frm="2026-11-10", to="2026-11-14", db=self.db, user=self.super_admin
+        )
+
+        by_code = {row["location_code"]: row for row in result["locations"]}
+        self.assertEqual(set(by_code), {"ZONE-A", "ZONE-B"})
+        zone_a = by_code["ZONE-A"]
+        self.assertEqual(zone_a["books_sold"], 8)
+        self.assertEqual(zone_a["total"], 1400)
+        self.assertEqual(zone_a["cash_total"], 200)
+        self.assertEqual(zone_a["upi_total"], 300)
+        self.assertEqual(zone_a["razorpay_total"], 500)
+        self.assertEqual(zone_a["ledger_total"], 400)
+        zone_b = by_code["ZONE-B"]
+        self.assertEqual(zone_b["books_sold"], 1)
+        self.assertEqual(zone_b["card_total"], 100)
+
+    def test_sales_summary_daily_series_includes_quiet_days(self):
+        result = sales_summary_report(
+            frm="2026-11-10", to="2026-11-16", db=self.db, user=self.super_admin
+        )
+
+        self.assertEqual(len(result["daily"]), 7)
+        by_date = {row["date"]: row for row in result["daily"]}
+        self.assertEqual(by_date["2026-11-10"]["books_sold"], 2)
+        self.assertEqual(by_date["2026-11-12"]["total"], 500)
+        self.assertEqual(by_date["2026-11-15"]["books_sold"], 0)
+        self.assertEqual(by_date["2026-11-15"]["invoice_count"], 0)
+        self.assertEqual(by_date["2026-11-16"]["total"], 0)
+        self.assertEqual(sum(row["books_sold"] for row in result["daily"]), 9)
+
     def test_sales_summary_with_no_sales_in_range_returns_zeroes(self):
         result = sales_summary_report(
             frm="2027-01-01", to="2027-01-31", db=self.db, user=self.super_admin
@@ -113,7 +172,18 @@ class SalesSummaryTests(unittest.TestCase):
         self.assertEqual(result["books_sold"], 0)
         self.assertEqual(result["total"], 0)
         self.assertEqual(result["upi_total"], 0)
+        self.assertEqual(result["average_bill"], 0)
+        self.assertIsNone(result["top_book"])
+        self.assertEqual(len(result["daily"]), 31)
+        self.assertTrue(all(row["total"] == 0 for row in result["daily"]))
         self.assertTrue(all(m["total"] == 0 for m in result["payment_modes"]))
+
+    def test_sales_summary_rejects_an_inverted_range(self):
+        with self.assertRaises(HTTPException):
+            sales_summary_report(
+                frm="2026-11-14", to="2026-11-10",
+                db=self.db, user=self.super_admin,
+            )
 
     def test_sales_summary_is_super_admin_only(self):
         gate = require_roles("super_admin")

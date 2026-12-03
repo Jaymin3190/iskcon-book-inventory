@@ -244,6 +244,60 @@ tr:hover td { background: #fbf7ec; }
 .table-top-scroll-spacer { height: 1px; }
 .table-scroll.has-top-scroll { scrollbar-width: none; }
 .table-scroll.has-top-scroll::-webkit-scrollbar { display: none; }
+
+/* Reports */
+.report-controls { position: sticky; top: 72px; z-index: 20; }
+.report-controls-head,
+.report-card-head {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap; margin-bottom: 10px;
+}
+.report-controls-head h2,
+.report-card-head h2 { margin: 0; }
+.report-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.report-controls .toolbar { margin-top: 10px; }
+.report-delta { display: block; margin-top: 4px; font-size: 11px; font-weight: 600; }
+.report-delta.up { color: #2e6b32; }
+.report-delta.down { color: #b3261e; }
+.report-delta.flat { color: #8a6d3b; font-weight: 400; }
+.report-top-book { font-size: 15px !important; line-height: 1.35; }
+.report-generated { font-size: 11px; margin-top: 2px; }
+.report-table-scroll { max-height: 65vh; overflow-y: auto; }
+.report-table-scroll > table tr:first-child th {
+  position: sticky; top: 0; z-index: 3; background: #f7f1e1;
+}
+.sortable-table th.sortable-th { cursor: pointer; user-select: none; }
+.sortable-table th.sortable-th:hover { background: #f0e6d2; }
+.sortable-table th.sortable-th::after { content: " \2195"; font-size: 10px; opacity: .35; }
+.sortable-table th.sortable-th[data-sort-dir="asc"]::after { content: " \2191"; opacity: 1; }
+.sortable-table th.sortable-th[data-sort-dir="desc"]::after { content: " \2193"; opacity: 1; }
+.report-total-row th, .report-total-row td { background: #f7f1e1; font-weight: 700; }
+
+@media (max-width: 600px) {
+  .report-controls { top: 62px; }
+}
+
+@media print {
+  @page { margin: 12mm; }
+  body { background: #fff; }
+  .sidebar, .topbar, #sidebarOverlay, #menuToggle, #toast,
+  .table-filter-bar, .table-top-scroll, .report-actions,
+  .report-controls .toolbar { display: none !important; }
+  .app-main { margin-left: 0; }
+  main#content { max-width: none; padding: 0; }
+  .card { break-inside: avoid; border: 1px solid #ccc; }
+  .report-controls, .report-table-scroll, .table-scroll {
+    position: static !important; max-height: none !important; overflow: visible !important;
+  }
+  .table-scroll > table, .report-table-scroll > table {
+    width: 100% !important; min-width: 0 !important; table-layout: auto !important;
+  }
+  .sortable-table th.sortable-th::after { content: "" !important; }
+  .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .report-delta { color: #555 !important; }
+  a { color: inherit; text-decoration: none; }
+}
+
 @media (min-width: 601px) {
   .table-scroll > table { width: max-content; min-width: 100%; table-layout: auto; }
 }

@@ -1,4 +1,4 @@
-const state = { token: localStorage.getItem('tk') || '', user: null, activeTab: 'dashboard', books: [], scCountId: null, cart: [], distributorSales: [], locations: [], posDistributors: [], zones: [], zoneDistributors: [], auditRows: [], stockRows: [], damagedRows: [], payZoneAdmins: [], payPendingRows: [], payPendingPicked: new Set(), invoicePdf: null, dailyZoneDays: 14 };
+const state = { token: localStorage.getItem('tk') || '', user: null, activeTab: 'dashboard', books: [], scCountId: null, cart: [], distributorSales: [], locations: [], posDistributors: [], zones: [], zoneDistributors: [], auditRows: [], stockRows: [], damagedRows: [], payZoneAdmins: [], payPendingRows: [], payPendingPicked: new Set(), invoicePdf: null, dailyZoneDays: 14, salesSummary: null, reportBestSellers: [], reportPreset: 'this_month', reportFrom: '', reportTo: '' };
 
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
@@ -116,6 +116,7 @@ function tableFilterRows(table) {
   return [...table.rows].filter(row =>
     (!row.parentElement || row.parentElement.tagName !== 'TFOOT') &&
     !isTableHeaderRow(row) &&
+    !row.classList.contains('report-total-row') &&
     !(row.cells.length === 1 && row.cells[0].classList.contains('hint'))
   );
 }
@@ -208,6 +209,70 @@ function setupTableTopScrolls(root) {
   updateTableTopScrolls();
 }
 
+function sortCellValue(cell) {
+  const raw = (cell?.dataset?.sort ?? cell?.textContent ?? '').trim();
+  if (!raw) return { type: 'text', value: '' };
+  const numeric = Number(raw.replace(/[₹,\s%]/g, ''));
+  if (!Number.isNaN(numeric) && /^[₹\s]*[-+]?[\d,]+(\.\d+)?%?$/.test(raw)) {
+    return { type: 'number', value: numeric };
+  }
+  const parsed = Date.parse(raw);
+  if (!Number.isNaN(parsed) && /\d{4}/.test(raw)) {
+    return { type: 'date', value: parsed };
+  }
+  return { type: 'text', value: raw.toLowerCase() };
+}
+
+function compareSortValues(a, b) {
+  if (a.type === b.type && (a.type === 'number' || a.type === 'date')) {
+    return a.value - b.value;
+  }
+  return String(a.value).localeCompare(String(b.value), undefined, { numeric: true, sensitivity: 'base' });
+}
+
+function sortTableBy(table, columnIndex, header) {
+  const direction = header.dataset.sortDir === 'asc' ? 'desc' : 'asc';
+  [...table.rows[0].cells].forEach(cell => delete cell.dataset.sortDir);
+  header.dataset.sortDir = direction;
+
+  const body = [...table.rows].slice(1);
+  const dataRows = body.filter(row => !row.classList.contains('report-total-row'));
+  const totalRows = body.filter(row => row.classList.contains('report-total-row'));
+  dataRows.sort((a, b) => {
+    const result = compareSortValues(
+      sortCellValue(a.cells[columnIndex]),
+      sortCellValue(b.cells[columnIndex])
+    );
+    return direction === 'asc' ? result : -result;
+  });
+  const parent = table.tBodies[0] || table;
+  dataRows.forEach(row => parent.appendChild(row));
+  totalRows.forEach(row => parent.appendChild(row));
+  updateTableTopScrolls();
+}
+
+function setupSortableTables(root) {
+  root.querySelectorAll('table.sortable-table').forEach(table => {
+    if (table._sortReady) return;
+    table._sortReady = true;
+    const header = table.rows[0];
+    if (!header) return;
+    [...header.cells].forEach((cell, index) => {
+      if (cell.dataset.sort === 'off') return;
+      cell.classList.add('sortable-th');
+      cell.tabIndex = 0;
+      cell.title = 'Click to sort';
+      const run = () => sortTableBy(table, index, cell);
+      cell.addEventListener('click', run);
+      cell.addEventListener('keydown', event => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        run();
+      });
+    });
+  });
+}
+
 function enhanceTableFilters() {
   const roots = [document.getElementById('content')];
   if (!document.getElementById('modalBackdrop').hidden) roots.push(document.getElementById('modalBox'));
@@ -219,6 +284,7 @@ function enhanceTableFilters() {
       applyTableFilter(table);
     });
     setupTableTopScrolls(root);
+    setupSortableTables(root);
   });
   updateTableTopScrolls();
 }
@@ -595,20 +661,15 @@ async function showTransferStatusDetails(status) {
   } catch (e) { toast(e.message, 'error'); }
 }
 
-function downloadCsv(filename, columns, rows) {
-  const csvValue = value => {
-    if (value == null) return '';
-    const text = String(value);
-    const safeText = typeof value === 'string' && /^[\s]*[=+\-@]/.test(text) ? `'${text}` : text;
-    return `"${safeText.replace(/"/g, '""')}"`;
-  };
-  const csv = [
-    columns.map(([, label]) => csvValue(label)),
-    ...rows.map(row => columns.map(([key, , format]) =>
-      csvValue(format ? format(row[key], row) : row[key])
-    )),
-  ].map(row => row.join(',')).join('\r\n');
-  const url = URL.createObjectURL(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }));
+function csvCell(value) {
+  if (value == null) return '';
+  const text = String(value);
+  const safeText = typeof value === 'string' && /^[\s]*[=+\-@]/.test(text) ? `'${text}` : text;
+  return `"${safeText.replace(/"/g, '""')}"`;
+}
+
+function downloadText(filename, text, mime = 'text/csv;charset=utf-8') {
+  const url = URL.createObjectURL(new Blob(['\uFEFF', text], { type: mime }));
   const link = document.createElement('a');
   link.href = url;
   link.download = filename;
@@ -616,6 +677,16 @@ function downloadCsv(filename, columns, rows) {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+function downloadCsv(filename, columns, rows) {
+  const csv = [
+    columns.map(([, label]) => csvCell(label)),
+    ...rows.map(row => columns.map(([key, , format]) =>
+      csvCell(format ? format(row[key], row) : row[key])
+    )),
+  ].map(row => row.join(',')).join('\r\n');
+  downloadText(filename, csv);
 }
 
 async function exportDashboardData(type) {
@@ -2687,8 +2758,8 @@ async function invoiceList() {
       <button class="primary" onclick="invoiceBulkCollect()">Collect from distributor / leader</button>
     </div>` : ''}
     <p class="hint">Super admins see every bill. Zone admins see bills for their own zone only. Distributors see bills credited to them.</p>
-    <div id="invoiceHistoryTable" class="table-scroll"><table>
-      <tr><th>Invoice</th><th>Date</th><th>Billed by</th><th>Location</th><th>Bill area</th><th>Customer</th><th>Payment</th><th>Status</th><th>Total</th><th>Received</th><th>Due</th><th>Actions</th></tr>
+    <div id="invoiceHistoryTable" class="table-scroll"><table class="sortable-table">
+      <tr><th>Invoice</th><th>Date</th><th>Billed by</th><th>Location</th><th>Bill area</th><th>Customer</th><th>Payment</th><th>Status</th><th>Total</th><th>Received</th><th>Due</th><th data-sort="off">Actions</th></tr>
       ${rows.map(i => `<tr class="clickable-row" onclick="rowOpen(event, 'invoiceDetail', ${i.id})">
         <td>${esc(i.invoice_number)}</td><td>${esc(formatAuditTime(i.created_at))}</td><td>${esc(i.cashier_name || '—')}</td><td>${esc(i.location_name)}</td>
         <td>${esc(i.area_name || '—')}</td>
@@ -3991,50 +4062,498 @@ async function expenseDelete(expenseId) {
   } catch (e) { toast(e.message, 'error'); }
 }
 
+function istDateInput(date = new Date()) {
+  return date.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+}
+
+function shiftIsoDate(iso, days) {
+  const [year, month, day] = iso.split('-').map(Number);
+  const value = new Date(Date.UTC(year, month - 1, day));
+  value.setUTCDate(value.getUTCDate() + days);
+  return value.toISOString().slice(0, 10);
+}
+
+function reportPresetRange(preset) {
+  const today = istDateInput();
+  const [year, month] = today.split('-').map(Number);
+  const monthStart = new Date(Date.UTC(year, month - 1, 1)).toISOString().slice(0, 10);
+  switch (preset) {
+    case 'today':
+      return { from: today, to: today };
+    case 'yesterday': {
+      const yesterday = shiftIsoDate(today, -1);
+      return { from: yesterday, to: yesterday };
+    }
+    case 'last7':
+      return { from: shiftIsoDate(today, -6), to: today };
+    case 'last30':
+      return { from: shiftIsoDate(today, -29), to: today };
+    case 'last_month': {
+      const last = shiftIsoDate(monthStart, -1);
+      return { from: last.slice(0, 7) + '-01', to: last };
+    }
+    case 'this_month':
+    default:
+      return { from: monthStart, to: today };
+  }
+}
+
+function ensureReportRange() {
+  if (!state.reportFrom || !state.reportTo) {
+    const preset = state.reportPreset || 'this_month';
+    const range = reportPresetRange(preset);
+    state.reportPreset = preset;
+    state.reportFrom = range.from;
+    state.reportTo = range.to;
+  }
+  return { from: state.reportFrom, to: state.reportTo };
+}
+
+function reportRangeQuery() {
+  const { from, to } = ensureReportRange();
+  return new URLSearchParams({ frm: from, to }).toString();
+}
+
+function formatReportDate(iso) {
+  if (!iso) return '';
+  const value = new Date(iso + 'T00:00:00Z');
+  if (isNaN(value)) return iso;
+  return value.toLocaleDateString('en-IN', {
+    timeZone: 'UTC', day: '2-digit', month: 'short', year: 'numeric',
+  });
+}
+
+function formatReportRange(from, to) {
+  if (!from) return '';
+  if (!to || to === from) return formatReportDate(from);
+  return `${formatReportDate(from)} \u2013 ${formatReportDate(to)}`;
+}
+
+function reportMoney(value) {
+  return Number(value || 0).toLocaleString('en-IN', {
+    minimumFractionDigits: 2, maximumFractionDigits: 2,
+  });
+}
+
+function reportDelta(current, previous, moneyValue = false) {
+  if (previous == null) return '';
+  const now = Number(current || 0);
+  const before = Number(previous || 0);
+  if (!now && !before) return '';
+  const diff = now - before;
+  if (Math.abs(diff) < 0.005) {
+    return '<span class="report-delta flat">No change vs previous period</span>';
+  }
+  const direction = diff > 0 ? 'up' : 'down';
+  const arrow = diff > 0 ? '\u2191' : '\u2193';
+  if (!before) {
+    const amount = moneyValue ? ` (+\u20B9${reportMoney(now)})` : '';
+    return `<span class="report-delta ${direction}">${arrow} New vs previous period${amount}</span>`;
+  }
+  const percent = Math.abs(diff / before * 100).toFixed(1) + '%';
+  const amount = moneyValue
+    ? ` (${diff > 0 ? '+' : '\u2212'}\u20B9${reportMoney(Math.abs(diff))})`
+    : '';
+  return `<span class="report-delta ${direction}">${arrow} ${percent}${amount}</span>`;
+}
+
 async function reports() {
+  const { from, to } = ensureReportRange();
+  const query = reportRangeQuery();
   const canViewDistributorSales = hasAnyRole('super_admin', 'zone_admin');
   const canViewSalesSummary = hasAnyRole('super_admin');
   const [byBook, distributorSales, salesSummary] = await Promise.all([
-    api('/api/reports/sales-by-book'),
-    canViewDistributorSales ? api('/api/reports/distributor-sales') : Promise.resolve([]),
-    canViewSalesSummary ? api('/api/reports/sales-summary') : Promise.resolve(null),
+    canViewSalesSummary ? Promise.resolve([]) : api('/api/reports/sales-by-book?' + query),
+    canViewDistributorSales ? api('/api/reports/distributor-sales?' + query) : Promise.resolve([]),
+    canViewSalesSummary ? api('/api/reports/sales-summary?' + query) : Promise.resolve(null),
   ]);
-  state.distributorSales = distributorSales;
   state.salesSummary = salesSummary;
-  let salesSummaryHtml = '';
-  if (canViewSalesSummary) {
-    salesSummaryHtml = `<div class="card">
-      <h2>Sales summary</h2>
-      <p class="hint">Super admin only. Totals by IST sale date, including settled bills (paid, partial and unpaid).</p>
-      <div class="toolbar">
-        <label>From <input id="summaryFrom" type="date"></label>
-        <label>To <input id="summaryTo" type="date"></label>
-        <button class="primary" onclick="loadSalesSummary()">Load report</button>
+  state.distributorSales = distributorSales;
+  state.reportBestSellers = canViewSalesSummary
+    ? (salesSummary?.best_sellers || [])
+    : byBook;
+
+  const preset = state.reportPreset || 'this_month';
+  const presetOptions = [
+    ['today', 'Today'],
+    ['yesterday', 'Yesterday'],
+    ['last7', 'Last 7 days'],
+    ['last30', 'Last 30 days'],
+    ['this_month', 'This month'],
+    ['last_month', 'Last month'],
+    ['custom', 'Custom'],
+  ];
+  const rangeLabel = formatReportRange(from, to);
+  const previous = salesSummary?.previous;
+  const comparison = previous
+    ? ` Compared with ${formatReportRange(previous.from, previous.to)}.`
+    : '';
+  const generatedAt = formatAuditTime(new Date().toISOString());
+
+  const controlsHtml = `<div class="card report-controls">
+    <div class="report-controls-head">
+      <div>
+        <h2>Reports</h2>
+        <p class="hint">Showing <strong>${rangeLabel}</strong> (IST).${comparison}</p>
+        <p class="hint report-generated">Generated ${generatedAt}.</p>
       </div>
+      <div class="report-actions">
+        <button class="action" onclick="printReports()">Print / PDF</button>
+        <button class="action" onclick="exportAllReports()">Export all CSV</button>
+      </div>
+    </div>
+    <div class="toolbar" style="margin-bottom:0">
+      <label>From <input id="reportFrom" type="date" value="${from}"></label>
+      <label>To <input id="reportTo" type="date" value="${to}"></label>
+      <label>Quick range <select id="reportPreset" onchange="applyReportPreset(this.value)">
+        ${presetOptions.map(([value, label]) => `<option value="${value}"${value === preset ? ' selected' : ''}>${label}</option>`).join('')}
+      </select></label>
+      <button class="primary" onclick="applyReportRange()">Apply</button>
+      <button class="action" onclick="applyReportPreset('this_month')">Reset</button>
+    </div>
+  </div>`;
+
+  let salesSummaryHtml = '';
+  if (canViewSalesSummary && salesSummary) {
+    salesSummaryHtml = `<div class="card report-card">
+      <div class="report-card-head">
+        <h2>Sales summary</h2>
+        <div class="report-actions">
+          <button class="action" onclick="exportSalesSummaryCsv()">Export summary CSV</button>
+        </div>
+      </div>
+      <p class="hint">Super admin only. Settled bills (paid, partial and unpaid) by IST sale date.</p>
       <div id="salesSummaryBody">${renderSalesSummary(salesSummary)}</div>
     </div>`;
   }
-  let distributorSalesHtml = '';
-  if (canViewDistributorSales) {
-    distributorSalesHtml = `<div class="card">
-      <h2>Distributor sales by bill</h2>
-      <div class="toolbar">
-        <label>From <input id="distSalesFrom" type="date"></label>
-        <label>To <input id="distSalesTo" type="date"></label>
-        <button class="primary" onclick="loadDistributorSales()">Load report</button>
-        <button class="action" onclick="exportDistributorSales()">Export CSV</button>
+
+  const bestSellersHtml = `<div class="card report-card">
+    <div class="report-card-head">
+      <h2>Best sellers</h2>
+      <div class="report-actions">
+        <button class="action" onclick="exportBestSellersCsv()">Export CSV</button>
       </div>
-      <div id="distributorSalesTable">${renderDistributorSalesRows(distributorSales)}</div>
+    </div>
+    <p class="hint">Books ranked by units sold in the selected period.</p>
+    ${renderBestSellers(state.reportBestSellers)}
+  </div>`;
+
+  let locationsHtml = '';
+  let dailyHtml = '';
+  if (salesSummary) {
+    locationsHtml = `<div class="card report-card">
+      <div class="report-card-head">
+        <h2>Zone / location breakdown</h2>
+        <div class="report-actions">
+          <button class="action" onclick="exportLocationsCsv()">Export CSV</button>
+        </div>
+      </div>
+      ${renderLocationBreakdown(salesSummary.locations)}
+    </div>`;
+    dailyHtml = `<div class="card report-card">
+      <div class="report-card-head">
+        <h2>Daily sales</h2>
+        <div class="report-actions">
+          <button class="action" onclick="exportDailyCsv()">Export CSV</button>
+        </div>
+      </div>
+      <p class="hint">Every date in the selected period, including quiet days.</p>
+      ${renderDailySeries(salesSummary.daily)}
     </div>`;
   }
+
+  const distributorSalesHtml = canViewDistributorSales ? `<div class="card report-card">
+    <div class="report-card-head">
+      <h2>Distributor sales by bill</h2>
+      <div class="report-actions">
+        <button class="action" onclick="exportDistributorSales()">Export CSV</button>
+      </div>
+    </div>
+    <div id="distributorSalesTable">${renderDistributorSalesRows(distributorSales)}</div>
+  </div>` : '';
+
   document.getElementById('content').innerHTML = `
+    ${controlsHtml}
     ${salesSummaryHtml}
-    ${distributorSalesHtml}
-    <div class="card"><h2>Best sellers</h2>
-      <table><tr><th>Book</th><th>Barcode</th><th>Units sold</th><th>Revenue</th></tr>
-        ${byBook.map(b => `<tr><td>${esc(b.title)}</td><td>${esc(b.barcode)}</td><td>${b.qty_sold}</td><td>&#8377;${b.revenue.toFixed(2)}</td></tr>`).join('')}
-      </table></div>
-    `;
+    ${bestSellersHtml}
+    ${locationsHtml}
+    ${dailyHtml}
+    ${distributorSalesHtml}`;
+  enhanceTableFilters();
+}
+
+function renderSalesSummary(summary) {
+  if (!summary) return '<p class="hint">No sales summary available.</p>';
+  const previous = summary.previous || {};
+  const modes = summary.payment_modes || [];
+  const topBook = summary.top_book
+    ? `${esc(summary.top_book.title)} <span class="hint">(${summary.top_book.qty_sold} copies)</span>`
+    : '\u2014';
+  return `
+    <div class="stats">
+      <div class="stat"><div class="num">${summary.books_sold}</div><div class="lbl">Books sold</div>${reportDelta(summary.books_sold, previous.books_sold)}</div>
+      <div class="stat"><div class="num">\u20B9${reportMoney(summary.upi_total)}</div><div class="lbl">UPI sum (incl. Razorpay)</div>${reportDelta(summary.upi_total, previous.upi_total, true)}</div>
+      <div class="stat"><div class="num">\u20B9${reportMoney(summary.total)}</div><div class="lbl">Total sum</div>${reportDelta(summary.total, previous.total, true)}</div>
+      <div class="stat"><div class="num">${summary.invoice_count}</div><div class="lbl">Bills</div>${reportDelta(summary.invoice_count, previous.invoice_count)}</div>
+      <div class="stat"><div class="num">\u20B9${reportMoney(summary.average_bill)}</div><div class="lbl">Average bill</div></div>
+      <div class="stat"><div class="num report-top-book">${topBook}</div><div class="lbl">Top book</div></div>
+    </div>
+    <h3>Payment modes</h3>
+    <div class="table-scroll report-table-scroll"><table class="sortable-table">
+      <tr><th>Payment mode</th><th>Amount</th><th>Share</th></tr>
+      ${modes.map(mode => `<tr><td>${esc(mode.label)}</td><td>\u20B9${reportMoney(mode.total)}</td><td>${Number(mode.percent || 0).toFixed(1)}%</td></tr>`).join('')}
+      <tr class="report-total-row"><th>Total</th><th>\u20B9${reportMoney(summary.total)}</th><th>${summary.total ? '100%' : '0%'}</th></tr>
+    </table></div>`;
+}
+
+function renderBestSellers(rows) {
+  if (!rows || !rows.length) return '<p class="hint">No books were sold in this period.</p>';
+  const totalQty = rows.reduce((sum, row) => sum + Number(row.qty_sold || 0), 0);
+  const totalRevenue = rows.reduce((sum, row) => sum + Number(row.revenue || 0), 0);
+  return `<div class="table-scroll report-table-scroll"><table class="sortable-table">
+    <tr><th>#</th><th>Book</th><th>Barcode</th><th>Units sold</th><th>Revenue</th><th>Revenue share</th></tr>
+    ${rows.map((book, index) => `<tr>
+      <td>${index + 1}</td><td>${esc(book.title)}</td><td>${esc(book.barcode)}</td>
+      <td>${book.qty_sold}</td><td>\u20B9${reportMoney(book.revenue)}</td>
+      <td>${totalRevenue ? (Number(book.revenue || 0) / totalRevenue * 100).toFixed(1) : '0.0'}%</td>
+    </tr>`).join('')}
+    <tr class="report-total-row"><th></th><th>Total</th><th></th><th>${totalQty}</th><th>\u20B9${reportMoney(totalRevenue)}</th><th>100%</th></tr>
+  </table></div>`;
+}
+
+function renderLocationBreakdown(rows) {
+  if (!rows || !rows.length) return '<p class="hint">No location sales in this period.</p>';
+  const totals = rows.reduce((acc, row) => {
+    ['invoice_count', 'books_sold', 'cash_total', 'upi_total', 'card_total',
+      'razorpay_total', 'ledger_total', 'total'].forEach(key => {
+      acc[key] = (acc[key] || 0) + Number(row[key] || 0);
+    });
+    return acc;
+  }, {});
+  return `<div class="table-scroll report-table-scroll"><table class="sortable-table">
+    <tr><th>Location</th><th>Bills</th><th>Books sold</th><th>Cash</th><th>UPI</th><th>Card</th><th>Razorpay</th><th>Credit</th><th>Total</th></tr>
+    ${rows.map(row => `<tr>
+      <td>${esc(row.location_name)}<span class="cart-book-barcode">${esc(row.location_code)}</span></td>
+      <td>${row.invoice_count}</td><td>${row.books_sold}</td>
+      <td>\u20B9${reportMoney(row.cash_total)}</td><td>\u20B9${reportMoney(row.upi_total)}</td>
+      <td>\u20B9${reportMoney(row.card_total)}</td><td>\u20B9${reportMoney(row.razorpay_total)}</td>
+      <td>\u20B9${reportMoney(row.ledger_total)}</td><td><strong>\u20B9${reportMoney(row.total)}</strong></td>
+    </tr>`).join('')}
+    <tr class="report-total-row"><th>Total</th><th>${totals.invoice_count}</th><th>${totals.books_sold}</th>
+      <th>\u20B9${reportMoney(totals.cash_total)}</th><th>\u20B9${reportMoney(totals.upi_total)}</th>
+      <th>\u20B9${reportMoney(totals.card_total)}</th><th>\u20B9${reportMoney(totals.razorpay_total)}</th>
+      <th>\u20B9${reportMoney(totals.ledger_total)}</th><th>\u20B9${reportMoney(totals.total)}</th></tr>
+  </table></div>`;
+}
+
+function renderDailySeries(rows) {
+  if (!rows || !rows.length) return '<p class="hint">No days in this period.</p>';
+  const totals = rows.reduce((acc, row) => {
+    acc.invoice_count += Number(row.invoice_count || 0);
+    acc.books_sold += Number(row.books_sold || 0);
+    acc.total += Number(row.total || 0);
+    return acc;
+  }, { invoice_count: 0, books_sold: 0, total: 0 });
+  return `<div class="table-scroll report-table-scroll"><table class="sortable-table">
+    <tr><th>Date</th><th>Bills</th><th>Books sold</th><th>Total</th></tr>
+    ${rows.map(row => `<tr>
+      <td>${formatReportDate(row.date)}</td><td>${row.invoice_count}</td>
+      <td>${row.books_sold}</td><td>\u20B9${reportMoney(row.total)}</td>
+    </tr>`).join('')}
+    <tr class="report-total-row"><th>Total</th><th>${totals.invoice_count}</th><th>${totals.books_sold}</th><th>\u20B9${reportMoney(totals.total)}</th></tr>
+  </table></div>`;
+}
+
+function applyReportPreset(preset) {
+  if (preset === 'custom') return;
+  const range = reportPresetRange(preset);
+  state.reportPreset = preset;
+  state.reportFrom = range.from;
+  state.reportTo = range.to;
+  reports();
+}
+
+function applyReportRange() {
+  const from = document.getElementById('reportFrom').value;
+  const to = document.getElementById('reportTo').value;
+  if (!from || !to) { toast('Choose both From and To dates', 'error'); return; }
+  if (from > to) { toast('From date must not be after To date', 'error'); return; }
+  state.reportPreset = 'custom';
+  state.reportFrom = from;
+  state.reportTo = to;
+  reports();
+}
+
+function printReports() {
+  window.print();
+}
+
+function reportCsvHeader(lines, title, headers) {
+  lines.push(csvCell(title));
+  lines.push(headers.map(csvCell).join(','));
+}
+
+function exportSalesSummaryCsv() {
+  const summary = state.salesSummary;
+  if (!summary) { toast('No sales summary to export', 'error'); return; }
+  const lines = [];
+  lines.push(csvCell('Sales summary'));
+  lines.push([csvCell('From'), csvCell(summary.from)].join(','));
+  lines.push([csvCell('To'), csvCell(summary.to)].join(','));
+  lines.push([csvCell('Generated'), csvCell(formatAuditTime(new Date().toISOString()))].join(','));
+  lines.push('');
+  reportCsvHeader(lines, 'Totals', ['Metric', 'Value']);
+  [
+    ['Books sold', summary.books_sold],
+    ['Total', summary.total],
+    ['UPI sum (incl. Razorpay)', summary.upi_total],
+    ['Cash', summary.cash_total],
+    ['Card', summary.card_total],
+    ['Razorpay QR', summary.razorpay_total],
+    ['Credit / Ledger', summary.ledger_total],
+    ['Collected', summary.collected],
+    ['Bills', summary.invoice_count],
+    ['Average bill', summary.average_bill],
+    ['Top book', summary.top_book ? `${summary.top_book.title} (${summary.top_book.qty_sold})` : ''],
+  ].forEach(([label, value]) => lines.push([csvCell(label), csvCell(value)].join(',')));
+  lines.push('');
+  reportCsvHeader(lines, 'Payment modes', ['Payment mode', 'Amount', 'Share %']);
+  summary.payment_modes.forEach(mode =>
+    lines.push([csvCell(mode.label), csvCell(mode.total), csvCell(mode.percent)].join(','))
+  );
+  lines.push([csvCell('Total'), csvCell(summary.total), csvCell(summary.total ? 100 : 0)].join(','));
+  downloadText(`sales-summary-${summary.from}-to-${summary.to}.csv`, lines.join('\r\n'));
+}
+
+function exportBestSellersCsv() {
+  const rows = state.reportBestSellers || [];
+  if (!rows.length) { toast('No best sellers to export', 'error'); return; }
+  const { from, to } = ensureReportRange();
+  downloadCsv(`best-sellers-${from}-to-${to}.csv`, [
+    ['title', 'Book'], ['barcode', 'Barcode'], ['qty_sold', 'Units sold'],
+    ['revenue', 'Revenue'],
+  ], rows);
+}
+
+function exportLocationsCsv() {
+  const rows = state.salesSummary?.locations || [];
+  if (!rows.length) { toast('No location breakdown to export', 'error'); return; }
+  const { from, to } = ensureReportRange();
+  downloadCsv(`location-sales-${from}-to-${to}.csv`, [
+    ['location_code', 'Code'], ['location_name', 'Location'], ['invoice_count', 'Bills'],
+    ['books_sold', 'Books sold'], ['cash_total', 'Cash'], ['upi_total', 'UPI'],
+    ['card_total', 'Card'], ['razorpay_total', 'Razorpay'], ['ledger_total', 'Credit'],
+    ['total', 'Total'],
+  ], rows);
+}
+
+function exportDailyCsv() {
+  const rows = state.salesSummary?.daily || [];
+  if (!rows.length) { toast('No daily sales to export', 'error'); return; }
+  const { from, to } = ensureReportRange();
+  downloadCsv(`daily-sales-${from}-to-${to}.csv`, [
+    ['date', 'Date'], ['invoice_count', 'Bills'], ['books_sold', 'Books sold'],
+    ['total', 'Total'],
+  ], rows);
+}
+
+function exportAllReports() {
+  const summary = state.salesSummary;
+  const bestSellers = state.reportBestSellers || [];
+  const distributorSales = state.distributorSales || [];
+  const { from, to } = ensureReportRange();
+  const lines = [];
+  lines.push(csvCell('ISKCON Book Inventory report'));
+  lines.push([csvCell('From'), csvCell(from)].join(','));
+  lines.push([csvCell('To'), csvCell(to)].join(','));
+  lines.push([csvCell('Generated'), csvCell(formatAuditTime(new Date().toISOString()))].join(','));
+  lines.push('');
+
+  if (summary) {
+    reportCsvHeader(lines, 'Sales summary', ['Metric', 'Value']);
+    [
+      ['Books sold', summary.books_sold],
+      ['Total', summary.total],
+      ['UPI sum (incl. Razorpay)', summary.upi_total],
+      ['Cash', summary.cash_total],
+      ['Card', summary.card_total],
+      ['Razorpay QR', summary.razorpay_total],
+      ['Credit / Ledger', summary.ledger_total],
+      ['Collected', summary.collected],
+      ['Bills', summary.invoice_count],
+      ['Average bill', summary.average_bill],
+    ].forEach(([label, value]) => lines.push([csvCell(label), csvCell(value)].join(',')));
+    lines.push('');
+    reportCsvHeader(lines, 'Payment modes', ['Payment mode', 'Amount', 'Share %']);
+    summary.payment_modes.forEach(mode =>
+      lines.push([csvCell(mode.label), csvCell(mode.total), csvCell(mode.percent)].join(','))
+    );
+    lines.push([csvCell('Total'), csvCell(summary.total), csvCell(summary.total ? 100 : 0)].join(','));
+    lines.push('');
+    reportCsvHeader(lines, 'Location breakdown', [
+      'Code', 'Location', 'Bills', 'Books sold', 'Cash', 'UPI', 'Card',
+      'Razorpay', 'Credit', 'Total',
+    ]);
+    summary.locations.forEach(row => lines.push([
+      row.location_code, row.location_name, row.invoice_count, row.books_sold,
+      row.cash_total, row.upi_total, row.card_total, row.razorpay_total,
+      row.ledger_total, row.total,
+    ].map(csvCell).join(',')));
+    lines.push('');
+    reportCsvHeader(lines, 'Daily sales', ['Date', 'Bills', 'Books sold', 'Total']);
+    summary.daily.forEach(row => lines.push([
+      row.date, row.invoice_count, row.books_sold, row.total,
+    ].map(csvCell).join(',')));
+    lines.push('');
+  }
+
+  reportCsvHeader(lines, 'Best sellers', ['Book', 'Barcode', 'Units sold', 'Revenue']);
+  bestSellers.forEach(row => lines.push([
+    row.title, row.barcode, row.qty_sold, row.revenue,
+  ].map(csvCell).join(',')));
+  lines.push('');
+
+  if (distributorSales.length) {
+    reportCsvHeader(lines, 'Distributor sales', [
+      'Date', 'Bill', 'Distributor', 'Username', 'Location', 'Book', 'Barcode',
+      'Quantity', 'Payment mode', 'Amount',
+    ]);
+    distributorSales.forEach(row => lines.push([
+      formatAuditTime(row.sold_at), row.invoice_number, row.distributor_name,
+      row.distributor_username, row.location_name, row.book_title, row.barcode,
+      row.qty, row.payment_mode, row.amount,
+    ].map(csvCell).join(',')));
+  }
+
+  downloadText(`iskcon-report-${from}-to-${to}.csv`, lines.join('\r\n'));
+}
+
+function renderDistributorSalesRows(rows) {
+  if (!rows.length) return '<p class="hint">No distributor sales found for this period.</p>';
+  const totalQty = rows.reduce((sum, row) => sum + Number(row.qty || 0), 0);
+  const totalAmount = rows.reduce((sum, row) => sum + Number(row.amount || 0), 0);
+  return `<div class="table-scroll report-table-scroll"><table class="sortable-table">
+    <tr><th>Date</th><th>Bill</th><th>Distributor</th><th>Location</th><th>Book</th><th>Qty</th><th>Payment mode</th><th>Amount</th></tr>
+    ${rows.map(sale => `<tr>
+      <td>${esc(formatAuditTime(sale.sold_at))}</td><td>${esc(sale.invoice_number)}</td>
+      <td>${esc(sale.distributor_name)} (${esc(sale.distributor_username)})</td>
+      <td>${esc(sale.location_name)}</td><td>${esc(sale.book_title)}</td><td>${sale.qty}</td>
+      <td>${esc(sale.payment_mode.toUpperCase())}</td><td>\u20B9${reportMoney(sale.amount)}</td>
+    </tr>`).join('')}
+    <tr class="report-total-row"><th colspan="5">Total</th><th>${totalQty}</th><th></th><th>\u20B9${reportMoney(totalAmount)}</th></tr>
+  </table></div>`;
+}
+
+function exportDistributorSales() {
+  if (!state.distributorSales.length) { toast('No distributor sales to export', 'error'); return; }
+  const { from, to } = ensureReportRange();
+  downloadCsv(`distributor-sales-${from}-to-${to}.csv`, [
+    ['sold_at', 'Date', value => formatAuditTime(value)],
+    ['invoice_number', 'Bill'], ['distributor_name', 'Distributor'],
+    ['distributor_username', 'Username'], ['location_name', 'Location'],
+    ['book_title', 'Book'], ['barcode', 'Barcode'], ['qty', 'Quantity'],
+    ['payment_mode', 'Payment mode'], ['amount', 'Amount'],
+  ], state.distributorSales);
 }
 
 const AUDIT_ACTION_LABELS = {
@@ -4191,83 +4710,6 @@ function clearAuditFilters() {
     if (el) el.value = '';
   });
   loadAudit();
-}
-
-function renderSalesSummary(summary) {
-  if (!summary) return '<p class="hint">No sales summary available.</p>';
-  const money = value => Number(value || 0).toLocaleString('en-IN', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-  const modes = summary.payment_modes || [];
-  return `
-    <div class="stats">
-      <div class="stat"><div class="num">${summary.books_sold}</div><div class="lbl">Books sold</div></div>
-      <div class="stat"><div class="num">&#8377;${money(summary.upi_total)}</div><div class="lbl">UPI sum (incl. Razorpay)</div></div>
-      <div class="stat"><div class="num">&#8377;${money(summary.total)}</div><div class="lbl">Total sum</div></div>
-      <div class="stat"><div class="num">${summary.invoice_count}</div><div class="lbl">Bills</div></div>
-    </div>
-    <div class="table-scroll"><table>
-      <tr><th>Payment mode</th><th>Amount</th></tr>
-      ${modes.map(m => `<tr><td>${esc(m.label)}</td><td>&#8377;${money(m.total)}</td></tr>`).join('')}
-      <tr><th>Total</th><td><strong>&#8377;${money(summary.total)}</strong></td></tr>
-    </table></div>`;
-}
-
-async function loadSalesSummary() {
-  const from = document.getElementById('summaryFrom').value;
-  const to = document.getElementById('summaryTo').value;
-  if (from && to && from > to) { toast('From date must not be after To date', 'error'); return; }
-  const params = new URLSearchParams();
-  if (from) params.set('frm', from);
-  if (to) params.set('to', to);
-  const query = params.toString();
-  state.salesSummary = await api('/api/reports/sales-summary' + (query ? '?' + query : ''));
-  document.getElementById('salesSummaryBody').innerHTML = renderSalesSummary(state.salesSummary);
-}
-
-function renderDistributorSalesRows(rows) {
-  if (!rows.length) return '<p class="hint">No distributor sales found for this period.</p>';
-  return `<table><tr><th>Date</th><th>Bill</th><th>Distributor</th><th>Location</th><th>Book</th><th>Qty</th><th>Payment mode</th><th>Amount</th></tr>
-      ${rows.map(s => `<tr>
-        <td>${esc(formatAuditTime(s.sold_at))}</td><td>${esc(s.invoice_number)}</td>
-        <td>${esc(s.distributor_name)} (${esc(s.distributor_username)})</td>
-        <td>${esc(s.location_name)}</td><td>${esc(s.book_title)}</td><td>${s.qty}</td>
-        <td>${esc(s.payment_mode.toUpperCase())}</td><td>&#8377;${Number(s.amount).toFixed(2)}</td>
-      </tr>`).join('')}</table>`;
-}
-
-async function loadDistributorSales() {
-  const from = document.getElementById('distSalesFrom').value;
-  const to = document.getElementById('distSalesTo').value;
-  if (from && to && from > to) { toast('From date must not be after To date', 'error'); return; }
-  const params = new URLSearchParams();
-  if (from) params.set('frm', from);
-  if (to) params.set('to', to);
-  const query = params.toString();
-  state.distributorSales = await api('/api/reports/distributor-sales' + (query ? '?' + query : ''));
-  document.getElementById('distributorSalesTable').innerHTML = renderDistributorSalesRows(state.distributorSales);
-  enhanceTableFilters();
-}
-
-function exportDistributorSales() {
-  if (!state.distributorSales.length) { toast('No distributor sales to export', 'error'); return; }
-  const columns = [
-      ['sold_at', 'Date'], ['invoice_number', 'Bill'], ['distributor_name', 'Distributor'],
-      ['distributor_username', 'Username'], ['location_name', 'Location'], ['book_title', 'Book'],
-      ['barcode', 'Barcode'], ['qty', 'Quantity'], ['payment_mode', 'Payment mode'], ['amount', 'Amount'],
-  ];
-  const csv = [columns.map(([, label]) => label), ...state.distributorSales.map(row => columns.map(([key]) => key === 'sold_at' ? formatAuditTime(row[key]) : row[key] ?? ''))]
-      .map(row => row.map(value => `"${String(value).replace(/"/g, '""')}"`).join(','))
-      .join('\r\n');
-  const url = URL.createObjectURL(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = 'distributor-sales.csv';
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
 const ROLE_LABELS = { super_admin: 'Super Admin', zone_admin: 'Zone Admin', distributor: 'Distributor', temple: 'Temple / Store' };

@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -133,6 +133,15 @@ def sales_by_book(frm: str = None, to: str = None, location_id: int = None, db=D
     return [dict(r) for r in db.execute(sql, params).fetchall()]
 
 
+def _report_date(value, fallback):
+    if not value:
+        return fallback
+    try:
+        return date.fromisoformat(str(value))
+    except ValueError:
+        raise HTTPException(400, "Dates must be in YYYY-MM-DD format")
+
+
 @router.get("/api/reports/sales-summary")
 def sales_summary_report(
     frm: str = None,
@@ -140,50 +149,144 @@ def sales_summary_report(
     db=Depends(get_db),
     user=Depends(require_roles("super_admin")),
 ):
-    """Date-filtered sales totals for super admins.
+    """Full sales report for a date range, for super admins only.
 
-    Returns books sold, the amount billed under each payment mode, the UPI
-    total (including Razorpay QR collections, which are UPI) and the overall
-    total. The date range follows the IST sale date, matching the other
-    reports.
+    Besides the headline totals, this returns the payment-mode split, a
+    per-location comparison, a daily series (including quiet days) and the
+    best-selling books. Totals for the immediately preceding period are
+    included so the UI can show change over time. Dates follow the IST sale
+    date, matching the other reports.
     """
+    today = now_ist().date()
+    from_date = _report_date(frm, today.replace(day=1))
+    to_date = _report_date(to, today)
+    if from_date > to_date:
+        raise HTTPException(400, "From date must not be after To date")
+
+    period_days = (to_date - from_date).days + 1
+    previous_to = from_date - timedelta(days=1)
+    previous_from = previous_to - timedelta(days=period_days - 1)
+
     ids = invoice_location_ids(db, user)
     id_list = sorted(i for i in ids if i is not None)
-    if not id_list:
-        return {
-            "from": frm,
-            "to": to,
-            "invoice_count": 0,
-            "books_sold": 0,
-            "total": 0,
-            "collected": 0,
-            "upi_total": 0,
-            "cash_total": 0,
-            "card_total": 0,
-            "razorpay_total": 0,
-            "ledger_total": 0,
-            "payment_modes": [],
+    if id_list:
+        location_sql = "i.location_id IN ({})".format(",".join("?" * len(id_list)))
+        location_params = list(id_list)
+    else:
+        location_sql = "0"
+        location_params = []
+
+    def make_where(start, end):
+        where = [
+            location_sql,
+            "i.status IN {}".format(SETTLED_SQL),
+            "date(i.created_at, '+5 hours', '+30 minutes') >= ?",
+            "date(i.created_at, '+5 hours', '+30 minutes') <= ?",
+        ]
+        return " AND ".join(where), location_params + [
+            start.isoformat(),
+            end.isoformat(),
+        ]
+
+    def money(value):
+        return round(float(value or 0), 2)
+
+    def totals(start, end):
+        where_sql, params = make_where(start, end)
+        row = db.execute(
+            f"""SELECT COUNT(*) AS invoice_count,
+                       COALESCE(SUM(i.total),0) AS total,
+                       COALESCE(SUM((SELECT COALESCE(SUM(p.amount),0)
+                                       FROM invoice_payments p
+                                      WHERE p.invoice_id = i.id)),0) AS collected,
+                       COALESCE(SUM(CASE WHEN i.payment_mode = 'cash'
+                                         THEN i.total ELSE 0 END),0) AS cash_total,
+                       COALESCE(SUM(CASE WHEN i.payment_mode = 'upi'
+                                          AND i.razorpay_qr_code_id IS NULL
+                                         THEN i.total ELSE 0 END),0) AS upi_total,
+                       COALESCE(SUM(CASE WHEN i.payment_mode = 'card'
+                                          AND i.razorpay_qr_code_id IS NULL
+                                         THEN i.total ELSE 0 END),0) AS card_total,
+                       COALESCE(SUM(CASE WHEN i.razorpay_qr_code_id IS NOT NULL
+                                         THEN i.total ELSE 0 END),0) AS razorpay_total,
+                       COALESCE(SUM(CASE WHEN i.payment_mode = 'ledger'
+                                          AND i.razorpay_qr_code_id IS NULL
+                                         THEN i.total ELSE 0 END),0) AS ledger_total
+                  FROM invoices i
+                 WHERE {where_sql}""",
+            params,
+        ).fetchone()
+        books = db.execute(
+            f"""SELECT COALESCE(SUM(ii.qty),0) AS books_sold
+                  FROM invoice_items ii
+                  JOIN invoices i ON i.id = ii.invoice_id
+                 WHERE {where_sql}""",
+            params,
+        ).fetchone()
+        result = {
+            "invoice_count": int(row["invoice_count"] or 0),
+            "books_sold": int(books["books_sold"] or 0),
+            "total": money(row["total"]),
+            "collected": money(row["collected"]),
+            "cash_total": money(row["cash_total"]),
+            "upi_total": money(row["upi_total"]),
+            "card_total": money(row["card_total"]),
+            "razorpay_total": money(row["razorpay_total"]),
+            "ledger_total": money(row["ledger_total"]),
         }
+        result["upi_total"] = round(
+            result["upi_total"] + result["razorpay_total"], 2
+        )
+        result["average_bill"] = (
+            round(result["total"] / result["invoice_count"], 2)
+            if result["invoice_count"]
+            else 0
+        )
+        return result
 
-    where = [
-        "i.location_id IN ({})".format(",".join("?" * len(id_list))),
-        "i.status IN {}".format(SETTLED_SQL),
+    current = totals(from_date, to_date)
+    previous = totals(previous_from, previous_to)
+
+    total = current["total"]
+    direct_upi = money(current["upi_total"] - current["razorpay_total"])
+    payment_modes = [
+        {
+            "mode": "cash",
+            "label": "Cash",
+            "total": current["cash_total"],
+            "percent": round(current["cash_total"] / total * 100, 2) if total else 0,
+        },
+        {
+            "mode": "upi",
+            "label": "UPI (direct)",
+            "total": direct_upi,
+            "percent": round(direct_upi / total * 100, 2) if total else 0,
+        },
+        {
+            "mode": "card",
+            "label": "Card",
+            "total": current["card_total"],
+            "percent": round(current["card_total"] / total * 100, 2) if total else 0,
+        },
+        {
+            "mode": "razorpay",
+            "label": "Razorpay QR (UPI)",
+            "total": current["razorpay_total"],
+            "percent": round(current["razorpay_total"] / total * 100, 2) if total else 0,
+        },
+        {
+            "mode": "ledger",
+            "label": "Credit / Ledger",
+            "total": current["ledger_total"],
+            "percent": round(current["ledger_total"] / total * 100, 2) if total else 0,
+        },
     ]
-    params = list(id_list)
-    if frm:
-        where.append("datetime(i.created_at, '+5 hours', '+30 minutes') >= ?")
-        params.append(frm)
-    if to:
-        where.append("datetime(i.created_at, '+5 hours', '+30 minutes') <= ?")
-        params.append(to + " 23:59:59")
-    where_sql = " AND ".join(where)
 
-    row = db.execute(
-        f"""SELECT COUNT(*) AS invoice_count,
+    where_sql, params = make_where(from_date, to_date)
+    location_rows = db.execute(
+        f"""SELECT i.location_id, l.code AS location_code, l.name AS location_name,
+                   COUNT(*) AS invoice_count,
                    COALESCE(SUM(i.total),0) AS total,
-                   COALESCE(SUM((SELECT COALESCE(SUM(p.amount),0)
-                                   FROM invoice_payments p
-                                  WHERE p.invoice_id = i.id)),0) AS collected,
                    COALESCE(SUM(CASE WHEN i.payment_mode = 'cash'
                                      THEN i.total ELSE 0 END),0) AS cash_total,
                    COALESCE(SUM(CASE WHEN i.payment_mode = 'upi'
@@ -198,46 +301,116 @@ def sales_summary_report(
                                       AND i.razorpay_qr_code_id IS NULL
                                      THEN i.total ELSE 0 END),0) AS ledger_total
               FROM invoices i
-             WHERE {where_sql}""",
+              JOIN locations l ON l.id = i.location_id
+             WHERE {where_sql}
+             GROUP BY i.location_id, l.code, l.name
+             ORDER BY total DESC, l.name""",
         params,
-    ).fetchone()
-    books = db.execute(
-        f"""SELECT COALESCE(SUM(ii.qty),0) AS books_sold
-              FROM invoice_items ii
-              JOIN invoices i ON i.id = ii.invoice_id
-             WHERE {where_sql}""",
-        params,
-    ).fetchone()
+    ).fetchall()
+    books_by_location = {
+        row["location_id"]: int(row["books_sold"] or 0)
+        for row in db.execute(
+            f"""SELECT i.location_id, COALESCE(SUM(ii.qty),0) AS books_sold
+                  FROM invoice_items ii
+                  JOIN invoices i ON i.id = ii.invoice_id
+                 WHERE {where_sql}
+                 GROUP BY i.location_id""",
+            params,
+        ).fetchall()
+    }
+    locations = []
+    for row in location_rows:
+        data = dict(row)
+        data["books_sold"] = books_by_location.get(row["location_id"], 0)
+        for key in (
+            "total", "cash_total", "upi_total", "card_total",
+            "razorpay_total", "ledger_total",
+        ):
+            data[key] = money(data[key])
+        locations.append(data)
 
-    def money(value):
-        return round(float(value or 0), 2)
+    daily_by_date = {
+        row["day"]: row
+        for row in db.execute(
+            f"""SELECT date(i.created_at, '+5 hours', '+30 minutes') AS day,
+                       COUNT(*) AS invoice_count,
+                       COALESCE(SUM(i.total),0) AS total
+                  FROM invoices i
+                 WHERE {where_sql}
+                 GROUP BY day""",
+            params,
+        ).fetchall()
+    }
+    daily_books = {
+        row["day"]: int(row["books_sold"] or 0)
+        for row in db.execute(
+            f"""SELECT date(i.created_at, '+5 hours', '+30 minutes') AS day,
+                       COALESCE(SUM(ii.qty),0) AS books_sold
+                  FROM invoice_items ii
+                  JOIN invoices i ON i.id = ii.invoice_id
+                 WHERE {where_sql}
+                 GROUP BY day""",
+            params,
+        ).fetchall()
+    }
+    daily = []
+    cursor = from_date
+    while cursor <= to_date:
+        key = cursor.isoformat()
+        row = daily_by_date.get(key)
+        daily.append({
+            "date": key,
+            "invoice_count": int(row["invoice_count"] or 0) if row else 0,
+            "books_sold": daily_books.get(key, 0),
+            "total": money(row["total"]) if row else 0,
+        })
+        cursor += timedelta(days=1)
 
-    cash_total = money(row["cash_total"])
-    upi_total = money(row["upi_total"])
-    card_total = money(row["card_total"])
-    razorpay_total = money(row["razorpay_total"])
-    ledger_total = money(row["ledger_total"])
-    payment_modes = [
-        {"mode": "cash", "label": "Cash", "total": cash_total},
-        {"mode": "upi", "label": "UPI (direct)", "total": upi_total},
-        {"mode": "card", "label": "Card", "total": card_total},
-        {"mode": "razorpay", "label": "Razorpay QR (UPI)", "total": razorpay_total},
-        {"mode": "ledger", "label": "Credit / Ledger", "total": ledger_total},
+    best_sellers = [
+        dict(row)
+        for row in db.execute(
+            f"""SELECT b.id AS book_id, b.title, b.barcode,
+                       COALESCE(SUM(ii.qty),0) AS qty_sold,
+                       COALESCE(SUM(ii.line_total),0) AS revenue
+                  FROM invoice_items ii
+                  JOIN invoices i ON i.id = ii.invoice_id
+                  JOIN books b ON b.id = ii.book_id
+                 WHERE {where_sql}
+                 GROUP BY b.id, b.title, b.barcode
+                 ORDER BY qty_sold DESC, revenue DESC""",
+            params,
+        ).fetchall()
     ]
+    for row in best_sellers:
+        row["qty_sold"] = int(row["qty_sold"] or 0)
+        row["revenue"] = money(row["revenue"])
+
     return {
-        "from": frm,
-        "to": to,
-        "invoice_count": int(row["invoice_count"] or 0),
-        "books_sold": int(books["books_sold"] or 0),
-        "total": money(row["total"]),
-        "collected": money(row["collected"]),
-        # Razorpay QR collections are UPI, so include them in the UPI sum.
-        "upi_total": round(upi_total + razorpay_total, 2),
-        "cash_total": cash_total,
-        "card_total": card_total,
-        "razorpay_total": razorpay_total,
-        "ledger_total": ledger_total,
+        "from": from_date.isoformat(),
+        "to": to_date.isoformat(),
+        "invoice_count": current["invoice_count"],
+        "books_sold": current["books_sold"],
+        "total": current["total"],
+        "collected": current["collected"],
+        "average_bill": current["average_bill"],
+        "upi_total": current["upi_total"],
+        "cash_total": current["cash_total"],
+        "card_total": current["card_total"],
+        "razorpay_total": current["razorpay_total"],
+        "ledger_total": current["ledger_total"],
         "payment_modes": payment_modes,
+        "top_book": best_sellers[0] if best_sellers else None,
+        "previous": {
+            "from": previous_from.isoformat(),
+            "to": previous_to.isoformat(),
+            "invoice_count": previous["invoice_count"],
+            "books_sold": previous["books_sold"],
+            "total": previous["total"],
+            "upi_total": previous["upi_total"],
+        },
+        "locations": locations,
+        "daily": daily,
+        "best_sellers": best_sellers,
     }
 
 
