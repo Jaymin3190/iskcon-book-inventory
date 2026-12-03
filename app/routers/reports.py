@@ -986,6 +986,62 @@ def zone_overview(db=Depends(get_db), user=Depends(require_roles("super_admin", 
     return rows
 
 
+@router.get("/api/reports/godown-overview")
+def godown_overview(db=Depends(get_db), user=Depends(require_roles("super_admin"))):
+    """Direct warehouse totals, excluding all child zones and locations."""
+    warehouse = db.execute(
+        """SELECT id, code, name FROM locations
+            WHERE type = 'warehouse' AND parent_id IS NULL
+            ORDER BY id LIMIT 1"""
+    ).fetchone()
+    if not warehouse:
+        return None
+
+    location_id = warehouse["id"]
+    stock = db.execute(
+        """SELECT COALESCE(SUM(s.qty),0) AS stock_units,
+                  COALESCE(SUM(s.qty * b.price),0) AS stock_value
+             FROM stock s JOIN books b ON b.id = s.book_id
+            WHERE s.location_id = ?""",
+        (location_id,),
+    ).fetchone()
+    sales = db.execute(
+        """SELECT COUNT(*) AS invoice_count,
+                  COALESCE(SUM(i.total),0) AS revenue,
+                  COALESCE(SUM((SELECT COALESCE(SUM(p.amount),0)
+                                  FROM invoice_payments p WHERE p.invoice_id = i.id)),0) AS collected,
+                  COALESCE(SUM(CASE WHEN i.payment_mode = 'cash' THEN i.total ELSE 0 END),0) AS cash_total,
+                  COALESCE(SUM(CASE WHEN i.payment_mode = 'upi'
+                                         AND i.razorpay_qr_code_id IS NULL
+                                    THEN i.total ELSE 0 END),0) AS upi_total,
+                  COALESCE(SUM(CASE WHEN i.razorpay_qr_code_id IS NOT NULL
+                                    THEN i.total ELSE 0 END),0) AS razorpay_total,
+                  COALESCE(SUM(CASE WHEN i.payment_mode = 'ledger' THEN i.total ELSE 0 END),0) AS ledger_total
+             FROM invoices i
+            WHERE i.location_id = ? AND i.status IN ('paid','partial','unpaid')""",
+        (location_id,),
+    ).fetchone()
+    books_sold = db.execute(
+        """SELECT COALESCE(SUM(ii.qty),0) AS books_sold
+             FROM invoices i JOIN invoice_items ii ON ii.invoice_id = i.id
+            WHERE i.location_id = ? AND i.status IN ('paid','partial','unpaid')""",
+        (location_id,),
+    ).fetchone()["books_sold"]
+
+    result = {
+        **dict(warehouse),
+        "books_taken": None,
+        "books_sold": int(books_sold or 0),
+        "stock_units": int(stock["stock_units"] or 0),
+        "stock_value": round(float(stock["stock_value"] or 0), 2),
+        "pending_cash": 0,
+    }
+    for key, value in dict(sales).items():
+        result[key] = round(float(value or 0), 2) if key != "invoice_count" else int(value or 0)
+    result["outstanding"] = max(0, round(result["revenue"] - result["collected"], 2))
+    return result
+
+
 @router.get("/api/reports/zones/{zone_id}/books")
 def zone_books_report(
     zone_id: int,

@@ -480,10 +480,11 @@ async function pageScanStrip(onScan, placeholder = 'Scan barcode / ISBN, press E
 
 async function dashboard() {
   const canViewZones = hasAnyRole('super_admin', 'zone_admin');
-  const [stock, sales, tf, zones, dailyZones] = await Promise.all([
+  const [stock, sales, tf, zones, dailyZones, godownOverview] = await Promise.all([
     api('/api/reports/stock-summary'), api('/api/reports/sales'), api('/api/reports/transfers'),
     canViewZones ? api('/api/reports/zones') : Promise.resolve([]),
     canViewZones ? api('/api/reports/daily-zone-sales?days=' + state.dailyZoneDays) : Promise.resolve(null),
+    hasRole('super_admin') ? api('/api/reports/godown-overview') : Promise.resolve(null),
   ]);
   state.zones = zones;
   const totalUnits = stock.reduce((a, s) => a + (s.direct_total_units || 0), 0);
@@ -495,7 +496,7 @@ async function dashboard() {
   const zoneHtml = canViewZones ? `
     <div class="card">
       <h2>Zone overview</h2>
-      <p class="hint">Books taken counts received transfers (less reversals); books left is current stock in the zone and its child locations. Select a zone for its details.</p>
+      <p class="hint">Books taken counts received transfers (less reversals); books left is current stock in the zone and its child locations. Select a zone for details; Godown-only shows direct warehouse activity.</p>
       <table class="zone-table">
         <tr><th>Zone</th><th>Books taken</th><th>Books sold</th><th>Books left</th><th>Stock value</th><th>Revenue</th><th>Collected</th><th>Outstanding</th><th>Pending to temple</th><th>Cash</th><th>UPI</th></tr>
         ${zones.map(z => `<tr class="zone-row" onclick="zoneDetails(${z.id})">
@@ -511,6 +512,19 @@ async function dashboard() {
           <td>&#8377;${Number(z.cash_total || 0).toFixed(2)}</td>
           <td>&#8377;${Number(z.upi_total || 0).toFixed(2)}</td>
         </tr>`).join('') || '<tr><td colspan="11" class="hint">No zones found.</td></tr>'}
+        ${godownOverview ? `<tr class="zone-row" onclick="showLocationStock(${godownOverview.id})">
+          <td><strong>Godown-only</strong><span class="cart-book-barcode">${esc(godownOverview.name)} · direct warehouse activity only</span></td>
+          <td>&mdash;</td>
+          <td>${godownOverview.books_sold}</td>
+          <td>${godownOverview.stock_units}</td>
+          <td>&#8377;${Number(godownOverview.stock_value || 0).toFixed(0)}</td>
+          <td>&#8377;${Number(godownOverview.revenue || 0).toFixed(2)}</td>
+          <td>&#8377;${Number(godownOverview.collected || 0).toFixed(2)}</td>
+          <td>${Number(godownOverview.outstanding || 0) > 0 ? `<strong>&#8377;${Number(godownOverview.outstanding).toFixed(2)}</strong>` : '&#8377;0.00'}</td>
+          <td>&#8377;0.00</td>
+          <td>&#8377;${Number(godownOverview.cash_total || 0).toFixed(2)}</td>
+          <td>&#8377;${Number(godownOverview.upi_total || 0).toFixed(2)}</td>
+        </tr>` : ''}
       </table>
     </div>` : '';
   document.getElementById('content').innerHTML = `

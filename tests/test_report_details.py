@@ -8,6 +8,7 @@ from app.routers.reports import (
     distributor_details,
     distributor_sales_report,
     distributors_report,
+    godown_overview,
     sales_by_book,
     stock_summary,
     stock_summary_books,
@@ -56,6 +57,12 @@ class ReportDetailsTests(unittest.TestCase):
         self.db.execute(
             "INSERT INTO stock (book_id, location_id, qty) VALUES (2, 4, 2)"
         )
+        self.db.execute(
+            "INSERT INTO stock (book_id, location_id, qty) VALUES (1, 1, 4)"
+        )
+        self.db.execute(
+            "INSERT INTO stock (book_id, location_id, qty) VALUES (2, 1, 6)"
+        )
         self.db.executemany(
             """INSERT INTO stock_movements
                    (book_id, location_id, qty, change_type, ref_type)
@@ -100,12 +107,18 @@ class ReportDetailsTests(unittest.TestCase):
             """INSERT INTO invoices
                    (id, invoice_number, location_id, payment_mode, subtotal, discount, total,
                     status, distributor_id)
-               VALUES (4, 'INV-GODOWN-UNASSIGNED', 1, 'cash', 400, 0, 400, 'paid', 5)"""
+               VALUES (4, 'INV-GODOWN-UNASSIGNED', 1, 'upi', 400, 0, 400, 'partial', 5)"""
         )
         self.db.execute(
             """INSERT INTO invoice_items
                    (invoice_id, book_id, qty, unit_price, line_total)
                VALUES (4, 2, 2, 200, 400)"""
+        )
+        self.db.executemany(
+            """INSERT INTO invoice_payments
+                   (invoice_id, amount, method, received_by)
+               VALUES (?, ?, ?, 1)""",
+            [(3, 900, "cash"), (4, 200, "upi")],
         )
         self.db.executemany(
             """INSERT INTO transfers
@@ -261,6 +274,21 @@ class ReportDetailsTests(unittest.TestCase):
         zone_admin = {"role": "zone_admin", "zone_id": 2}
         zone_sales = distributor_sales_report(db=self.db, user=zone_admin)
         self.assertEqual([sale["invoice_number"] for sale in zone_sales], ["INV-A"])
+
+    def test_godown_overview_reports_direct_warehouse_sales_and_stock_only(self):
+        summary = godown_overview(db=self.db, user=self.super_admin)
+
+        self.assertEqual(summary["name"], "Warehouse")
+        self.assertEqual(summary["books_taken"], None)
+        self.assertEqual(summary["books_sold"], 11)
+        self.assertEqual(summary["stock_units"], 10)
+        self.assertEqual(summary["stock_value"], 1600)
+        self.assertEqual(summary["invoice_count"], 2)
+        self.assertEqual(summary["revenue"], 1300)
+        self.assertEqual(summary["collected"], 1100)
+        self.assertEqual(summary["outstanding"], 200)
+        self.assertEqual(summary["cash_total"], 900)
+        self.assertEqual(summary["upi_total"], 400)
 
     def test_zone_overview_counts_received_taken_sold_and_remaining_books(self):
         zones = {row["id"]: row for row in zone_overview(db=self.db, user=self.super_admin)}
