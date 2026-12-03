@@ -89,10 +89,11 @@ saved, just without a bill area.
 Super admins can edit a zone from **Locations** and upload a JPEG, PNG, or WebP
 QR image (up to 5 MB). POS displays that zone's QR for UPI Direct payments,
 including sales attributed to locations beneath the zone. If a zone has no
-custom QR, POS uses `static/Temple.jpeg` for Temple Zone,
-`static/Niradhar.jpeg` for Niradhar Ashram, and `static/Gokulnagar.jpeg` for
-Gokul Nagar; all other zones use the existing `static/upi-qr.jpeg` default.
-Use **Remove custom override** in the zone editor to restore that zone's
+custom QR, POS uses `static/TempleMataji.jpeg` for Temple Zone,
+`static/Niradhar.jpeg` for Niradhar Ashram, `static/Gokulnagar.jpeg` for Gokul
+Nagar, `static/PatelPark.jpeg` for Patel Park, and `static/Base.jpeg` for Base
+Students. All other zones use the existing `static/upi-qr.jpeg` default. Use
+**Remove custom override** in the zone editor to restore that zone's
 supplied/default QR.
 
 Uploaded images are stored in the `payment_qrs` directory beside

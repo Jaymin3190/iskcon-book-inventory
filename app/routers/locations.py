@@ -14,9 +14,11 @@ router = APIRouter(prefix="/api/locations", tags=["locations"])
 QR_EXTENSIONS = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
 MAX_QR_SIZE = 5 * 1024 * 1024
 ZONE_DEFAULT_QRS = {
-    "TZ": "Temple.jpeg",
+    "TZ": "TempleMataji.jpeg",
     "NA": "Niradhar.jpeg",
     "GN": "Gokulnagar.jpeg",
+    "PP": "PatelPark.jpeg",
+    "BS": "Base.jpeg",
 }
 
 
