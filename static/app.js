@@ -512,7 +512,7 @@ async function dashboard() {
           <td>&#8377;${Number(z.cash_total || 0).toFixed(2)}</td>
           <td>&#8377;${Number(z.upi_total || 0).toFixed(2)}</td>
         </tr>`).join('') || '<tr><td colspan="11" class="hint">No zones found.</td></tr>'}
-        ${godownOverview ? `<tr class="zone-row" onclick="showLocationStock(${godownOverview.id})">
+        ${godownOverview ? `<tr class="zone-row" onclick="godownDetails(${godownOverview.id})">
           <td><strong>Godown-only</strong><span class="cart-book-barcode">${esc(godownOverview.name)} · direct warehouse activity only</span></td>
           <td>&mdash;</td>
           <td>${godownOverview.books_sold}</td>
@@ -866,7 +866,36 @@ async function zoneDetails(zoneId) {
     <div class="toolbar" style="margin:16px 0 0"><button class="action" onclick="closeModal()">Close</button></div>`);
 }
 
-async function distributorDetails(userId, zoneId) {
+async function godownDetails(warehouseId) {
+  let distributors;
+  try {
+    distributors = await api('/api/reports/distributors');
+  } catch (e) {
+    toast(e.message, 'error');
+    return;
+  }
+  const godownDistributors = distributors.filter(distributor => distributor.zone_id == null);
+  const rows = godownDistributors.map(distributor => `<tr class="zone-row" onclick="distributorDetails(${distributor.id}, null, ${warehouseId})">
+    <td><strong>${esc(distributor.name)}</strong><span class="cart-book-barcode">${esc(distributor.username)}</span></td>
+    <td>${distributor.invoice_count}</td>
+    <td>${distributor.books_sold}</td>
+    <td>&#8377;${Number(distributor.revenue || 0).toFixed(2)}</td>
+    <td>&#8377;${Number(distributor.collected || 0).toFixed(2)}</td>
+    <td>${Number(distributor.outstanding || 0) > 0 ? `<strong>&#8377;${Number(distributor.outstanding).toFixed(2)}</strong>` : '&#8377;0.00'}</td>
+  </tr>`).join('') || '<tr><td colspan="6" class="hint">No distributors are assigned to the Godown.</td></tr>';
+  openModal(`<h3>Godown-only &mdash; distributors</h3>
+    <p class="hint">Sales, payment collected from customers, and outstanding amounts for distributors assigned to the Godown. Click a distributor to see their bills and the amount received on each.</p>
+    <div class="table-scroll"><table>
+      <tr><th>Distributor</th><th>Bills</th><th>Books sold</th><th>Sales</th><th>Payment received</th><th>Outstanding</th></tr>
+      ${rows}
+    </table></div>
+    <div class="toolbar" style="margin-top:16px">
+      <button class="action" onclick="showLocationStock(${warehouseId})">Godown stock</button>
+      <button class="action" onclick="closeModal()">Close</button>
+    </div>`);
+}
+
+async function distributorDetails(userId, zoneId, warehouseId = null) {
   let data;
   try {
     data = await api('/api/reports/distributors/' + userId);
@@ -887,10 +916,10 @@ async function distributorDetails(userId, zoneId) {
       <td>&#8377;${Number(i.total).toFixed(2)}</td>
       <td>&#8377;${Number(i.amount_paid || 0).toFixed(2)}</td>
       <td>${Number(i.balance_due || 0) > 0 ? `<strong>&#8377;${Number(i.balance_due).toFixed(2)}</strong>` : '&#8377;0.00'}</td>
-      <td>${['paid', 'partial', 'unpaid'].includes(i.status) ? `<button class="action" onclick="downloadInvoicePdf(${i.id})">PDF</button>` : ''}${hasRole('super_admin') ? `<button class="danger" onclick="invoiceDelete(${i.id}, 'dist', ${userId}, ${zoneId})">Delete</button>` : ''}</td>
+      <td>${['paid', 'partial', 'unpaid'].includes(i.status) ? `<button class="action" onclick="downloadInvoicePdf(${i.id})">PDF</button>` : ''}${hasRole('super_admin') ? `<button class="danger" onclick="${zoneId == null ? `invoiceDelete(${i.id}, 'godown', ${warehouseId})` : `invoiceDelete(${i.id}, 'dist', ${userId}, ${zoneId})`}">Delete</button>` : ''}</td>
     </tr>`).join('') || '<tr><td colspan="10" class="hint">No invoices yet.</td></tr>';
   openModal(`<h3>${esc(d.name)}</h3>
-    <p class="hint">@${esc(d.username)} &middot; ${d.role === 'zone_admin' ? 'Zone leader' : 'Distributor'} &middot; ${esc(d.zone_name || '—')} &middot; ${d.is_active ? 'Active' : 'Inactive'} &middot; Joined ${esc(formatAuditTime(d.created_at))}</p>
+    <p class="hint">@${esc(d.username)} &middot; ${d.role === 'zone_admin' ? 'Zone leader' : 'Distributor'} &middot; ${esc(d.zone_name || (d.zone_id == null ? 'Godown-only' : '—'))} &middot; ${d.is_active ? 'Active' : 'Inactive'} &middot; Joined ${esc(formatAuditTime(d.created_at))}</p>
     <div class="mini-stats">
       ${miniStat('Total sales', '&#8377;' + Number(s.revenue || 0).toFixed(2))}
       ${miniStat('Collected', '&#8377;' + Number(s.collected || 0).toFixed(2))}
@@ -910,7 +939,7 @@ async function distributorDetails(userId, zoneId) {
     <h4>Invoices (${data.invoices.length})</h4>
     <table><tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Payment</th><th>Status</th><th>Qty</th><th>Total</th><th>Received</th><th>Due</th><th></th></tr>${invoiceRows}</table>
     <div class="toolbar" style="margin:16px 0 0">
-      <button class="action" onclick="zoneDetails(${zoneId})">Back to distributors</button>
+      <button class="action" onclick="${zoneId == null ? `godownDetails(${warehouseId})` : `zoneDetails(${zoneId})`}">Back to distributors</button>
       <button class="action" onclick="closeModal()">Close</button>
     </div>`);
 }
@@ -3397,9 +3426,10 @@ async function invoiceDelete(invoiceId, view, ...args) {
   }
   toast(result.stock_restored ? 'Invoice deleted and stock restored' : 'Invoice deleted; stock was already restored', 'success');
   try {
-    if (view === 'zone' || view === 'dist') await dashboard();
+    if (view === 'zone' || view === 'dist' || view === 'godown') await dashboard();
     if (view === 'zone') await zoneDetails(args[0]);
     else if (view === 'dist') await distributorDetails(args[0], args[1]);
+    else if (view === 'godown') await godownDetails(args[0]);
     else await invoiceList();
   } catch (e) {
     toast(`Invoice deleted and stock restored, but the list could not be refreshed: ${e.message}`, 'error');
