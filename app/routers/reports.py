@@ -729,14 +729,72 @@ def distributor_sales_report(frm: str = None, to: str = None, db=Depends(get_db)
 @router.get("/api/reports/stock-summary")
 def stock_summary(db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin", "temple"))):
     ids = stock_location_ids(db, user)
-    sql = """SELECT l.id AS location_id, l.code, l.name, l.type, l.parent_id,
-                    COUNT(s.book_id) AS skus, COALESCE(SUM(s.qty),0) AS total_units,
-                    COALESCE(SUM(s.qty * b.price),0) AS stock_value
-             FROM locations l
-             LEFT JOIN stock s ON s.location_id = l.id
-             LEFT JOIN books b ON b.id = s.book_id
-             WHERE l.id IN ({})
-             GROUP BY l.id ORDER BY l.type, l.name""".format(",".join("?" * len(ids)))
+    sql = """WITH RECURSIVE zone_tree(root_id, id) AS (
+                 SELECT id, id FROM locations WHERE type = 'zone'
+                 UNION ALL
+                 SELECT tree.root_id, child.id
+                   FROM locations child JOIN zone_tree tree ON child.parent_id = tree.id
+             ),
+             stock_by_location AS (
+                 SELECT l.id AS location_id, COUNT(s.book_id) AS skus,
+                        COALESCE(SUM(s.qty),0) AS books_left,
+                        COALESCE(SUM(s.qty * b.price),0) AS stock_value
+                   FROM locations l
+                   LEFT JOIN stock s ON s.location_id = l.id
+                   LEFT JOIN books b ON b.id = s.book_id
+                  GROUP BY l.id
+             ),
+             sold_by_location AS (
+                 SELECT i.location_id, COALESCE(SUM(ii.qty),0) AS books_sold
+                   FROM invoices i JOIN invoice_items ii ON ii.invoice_id = i.id
+                  WHERE i.status IN ('paid','partial','unpaid')
+                  GROUP BY i.location_id
+             ),
+             taken_by_location AS (
+                 SELECT location_id, COALESCE(SUM(qty),0) AS books_taken
+                   FROM stock_movements
+                  WHERE change_type IN ('TRANSFER_IN', 'TRANSFER_REVERSED_OUT')
+                  GROUP BY location_id
+             ),
+             direct_metrics AS (
+                 SELECT l.id AS location_id, s.skus, s.books_left, s.stock_value,
+                        COALESCE(sold.books_sold,0) AS books_sold,
+                        COALESCE(taken.books_taken,0) AS books_taken
+                   FROM locations l
+                   JOIN stock_by_location s ON s.location_id = l.id
+                   LEFT JOIN sold_by_location sold ON sold.location_id = l.id
+                   LEFT JOIN taken_by_location taken ON taken.location_id = l.id
+             ),
+             zone_metrics AS (
+                 SELECT tree.root_id,
+                        (SELECT COUNT(DISTINCT stock.book_id)
+                           FROM zone_tree subtree
+                           JOIN stock ON stock.location_id = subtree.id
+                          WHERE subtree.root_id = tree.root_id AND stock.qty > 0) AS skus,
+                        SUM(metrics.books_left) AS books_left,
+                        SUM(metrics.stock_value) AS stock_value,
+                        SUM(metrics.books_sold) AS books_sold,
+                        SUM(metrics.books_taken) AS books_taken
+                   FROM zone_tree tree
+                   JOIN direct_metrics metrics ON metrics.location_id = tree.id
+                  GROUP BY tree.root_id
+             )
+             SELECT l.id AS location_id, l.code, l.name, l.type, l.parent_id,
+                    parent.name AS parent_name,
+                    CASE WHEN l.type = 'zone' THEN zones.skus ELSE direct.skus END AS skus,
+                    CASE WHEN l.type = 'zone' THEN zones.books_taken ELSE direct.books_taken END AS books_taken,
+                    CASE WHEN l.type = 'zone' THEN zones.books_sold ELSE direct.books_sold END AS books_sold,
+                    CASE WHEN l.type = 'zone' THEN zones.books_left ELSE direct.books_left END AS books_left,
+                    CASE WHEN l.type = 'zone' THEN zones.stock_value ELSE direct.stock_value END AS stock_value,
+                    CASE WHEN l.type = 'zone' THEN zones.books_left ELSE direct.books_left END AS total_units,
+                    direct.books_left AS direct_total_units,
+                    direct.stock_value AS direct_stock_value
+               FROM locations l
+               LEFT JOIN locations parent ON parent.id = l.parent_id
+               JOIN direct_metrics direct ON direct.location_id = l.id
+               LEFT JOIN zone_metrics zones ON zones.root_id = l.id
+              WHERE l.id IN ({})
+              ORDER BY l.type, l.name""".format(",".join("?" * len(ids)))
     return [dict(r) for r in db.execute(sql, list(ids)).fetchall()]
 
 

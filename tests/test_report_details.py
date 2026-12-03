@@ -9,6 +9,7 @@ from app.routers.reports import (
     distributor_sales_report,
     distributors_report,
     sales_by_book,
+    stock_summary,
     stock_summary_books,
     transfer_status_details,
     transfers_report,
@@ -141,6 +142,33 @@ class ReportDetailsTests(unittest.TestCase):
             stock_summary_books(3, db=self.db, user=self.zone_admin)
 
         self.assertEqual(error.exception.status_code, 403)
+
+    def test_stock_summary_shows_zone_totals_and_child_location_counts(self):
+        summary = {
+            row["location_id"]: row
+            for row in stock_summary(db=self.db, user=self.super_admin)
+        }
+
+        self.assertEqual(
+            (summary[2]["books_taken"], summary[2]["books_sold"], summary[2]["books_left"]),
+            (11, 2, 7),
+        )
+        self.assertEqual(summary[2]["direct_total_units"], 5)
+        self.assertEqual(
+            (summary[4]["books_taken"], summary[4]["books_sold"], summary[4]["books_left"]),
+            (3, 0, 2),
+        )
+        self.assertEqual(summary[4]["parent_name"], "Zone A")
+
+    def test_zone_admin_stock_summary_includes_zone_and_own_child_only(self):
+        summary = {
+            row["location_id"]: row
+            for row in stock_summary(db=self.db, user=self.zone_admin)
+        }
+
+        self.assertEqual(set(summary), {2, 4})
+        self.assertEqual(summary[2]["books_left"], 7)
+        self.assertEqual(summary[4]["books_left"], 2)
 
     def test_sales_book_breakdown_is_limited_to_selected_location(self):
         books = sales_by_book(location_id=2, db=self.db, user=self.zone_admin)

@@ -615,13 +615,17 @@ td .action, td .danger { margin-bottom: 2px; }
   .stock-summary-table td:nth-child(3) { grid-column: 2; grid-row: 2; }
   .stock-summary-table td:nth-child(4) { grid-column: 1; grid-row: 3; }
   .stock-summary-table td:nth-child(5) { grid-column: 2; grid-row: 3; }
+  .stock-summary-table td:nth-child(6) { grid-column: 1; grid-row: 4; }
+  .stock-summary-table td:nth-child(7) { grid-column: 2; grid-row: 4; }
   .stock-summary-table td:nth-child(n + 2)::before {
     display: block; margin-bottom: 2px; color: #8a6d3b; font-size: 10px;
   }
   .stock-summary-table td:nth-child(2)::before { content: "Type"; }
   .stock-summary-table td:nth-child(3)::before { content: "SKUs"; }
-  .stock-summary-table td:nth-child(4)::before { content: "Units"; }
-  .stock-summary-table td:nth-child(5)::before { content: "Value"; }
+  .stock-summary-table td:nth-child(4)::before { content: "Taken"; }
+  .stock-summary-table td:nth-child(5)::before { content: "Sold"; }
+  .stock-summary-table td:nth-child(6)::before { content: "Left"; }
+  .stock-summary-table td:nth-child(7)::before { content: "Value"; }
   .pos-scan-toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pos-scan-toolbar > .billing-location,
   .pos-scan-toolbar > #scanInput,

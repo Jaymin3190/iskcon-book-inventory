@@ -486,10 +486,10 @@ async function dashboard() {
     canViewZones ? api('/api/reports/daily-zone-sales?days=' + state.dailyZoneDays) : Promise.resolve(null),
   ]);
   state.zones = zones;
-  const totalUnits = stock.reduce((a, s) => a + (s.total_units || 0), 0);
+  const totalUnits = stock.reduce((a, s) => a + (s.direct_total_units || 0), 0);
   const warehouseUnits = stock.filter(s => s.type === 'warehouse' && s.parent_id == null)
-    .reduce((a, s) => a + (s.total_units || 0), 0);
-  const totalValue = stock.reduce((a, s) => a + (s.stock_value || 0), 0);
+    .reduce((a, s) => a + (s.direct_total_units || 0), 0);
+  const totalValue = stock.reduce((a, s) => a + (s.direct_stock_value || 0), 0);
   const revenue = sales.reduce((a, s) => a + (s.revenue || 0), 0);
   const open = tf.filter(t => t.status === 'requested').reduce((a, t) => a + t.n, 0);
   const zoneHtml = canViewZones ? `
@@ -497,23 +497,20 @@ async function dashboard() {
       <h2>Zone overview</h2>
       <p class="hint">Books taken counts received transfers (less reversals); books left is current stock in the zone and its child locations. Select a zone for its details.</p>
       <table class="zone-table">
-        <tr><th>Zone</th><th>Books taken</th><th>Books sold</th><th>Books left</th><th>Stock value</th><th>Distributors</th><th>Bills</th><th>Revenue</th><th>Collected</th><th>Outstanding</th><th>Pending to temple</th><th>Cash</th><th>UPI</th><th>Razorpay</th></tr>
+        <tr><th>Zone</th><th>Books taken</th><th>Books sold</th><th>Books left</th><th>Stock value</th><th>Revenue</th><th>Collected</th><th>Outstanding</th><th>Pending to temple</th><th>Cash</th><th>UPI</th></tr>
         ${zones.map(z => `<tr class="zone-row" onclick="zoneDetails(${z.id})">
           <td><strong>${esc(z.name)}</strong><span class="cart-book-barcode">${esc(z.code)}</span></td>
           <td>${z.books_taken}</td>
           <td>${z.books_sold}</td>
           <td>${z.stock_units}</td>
           <td>&#8377;${Number(z.stock_value || 0).toFixed(0)}</td>
-          <td>${z.distributor_count}</td>
-          <td>${z.invoice_count}</td>
           <td>&#8377;${Number(z.revenue || 0).toFixed(2)}</td>
           <td>&#8377;${Number(z.collected || 0).toFixed(2)}</td>
           <td>${Number(z.outstanding || 0) > 0 ? `<strong>&#8377;${Number(z.outstanding).toFixed(2)}</strong>` : '&#8377;0.00'}</td>
           <td>${Number(z.pending_cash || 0) > 0 ? `<strong>&#8377;${Number(z.pending_cash).toFixed(2)}</strong>` : '&#8377;0.00'}</td>
           <td>&#8377;${Number(z.cash_total || 0).toFixed(2)}</td>
           <td>&#8377;${Number(z.upi_total || 0).toFixed(2)}</td>
-          <td>&#8377;${Number(z.razorpay_total || 0).toFixed(2)}</td>
-        </tr>`).join('') || '<tr><td colspan="14" class="hint">No zones found.</td></tr>'}
+        </tr>`).join('') || '<tr><td colspan="11" class="hint">No zones found.</td></tr>'}
       </table>
     </div>` : '';
   document.getElementById('content').innerHTML = `
@@ -535,9 +532,9 @@ async function dashboard() {
     </div>
     ${dailyZoneCard(dailyZones)}
     ${zoneHtml}
-    <div class="card stock-summary-card"><h2>Stock summary by location</h2><p class="hint">Select a location to see every book and its stock.</p>
-      <table class="stock-summary-table"><tr><th>Location</th><th>Type</th><th>SKUs</th><th>Units</th><th>Value</th></tr>
-        ${stock.map(s => `<tr class="summary-clickable-row" onclick="showLocationStock(${Number(s.location_id)})" title="Click to view books at this location"><td>${esc(s.name)}</td><td><span class="stock-type ${esc(s.type)}">${esc(s.type)}</span></td><td>${s.skus}</td><td><span class="stock-quantity">${s.total_units}</span></td><td><span class="stock-value-text">&#8377;${(s.stock_value || 0).toFixed(0)}</span></td></tr>`).join('')}
+    <div class="card stock-summary-card"><h2>Stock summary by location</h2><p class="hint">Zone rows include the zone and its child locations. Child locations are listed separately for detail but are already included in their parent zone total, so do not add them again. Taken is received transfers less reversals; sold is completed sales; left is current stock. Click a zone for its book-by-book details or another location to see its stock.</p>
+      <table class="stock-summary-table"><tr><th>Location</th><th>Type</th><th>SKUs</th><th>Books taken</th><th>Books sold</th><th>Books left</th><th>Value</th></tr>
+        ${stock.map(s => `<tr class="summary-clickable-row${s.type === 'zone' ? ' zone-stock-summary-row' : ''}" onclick="${s.type === 'zone' && canViewZones ? `zoneDetails(${Number(s.location_id)})` : `showLocationStock(${Number(s.location_id)})`}" title="${s.type === 'zone' && canViewZones ? 'Click to view books taken, sold, and left by title' : 'Click to view books at this location'}"><td>${esc(s.name)}${s.parent_name ? `<span class="cart-book-barcode">Under ${esc(s.parent_name)}</span>` : ''}</td><td><span class="stock-type ${esc(s.type)}">${esc(s.type)}</span></td><td>${s.skus}</td><td>${s.books_taken}</td><td>${s.books_sold}</td><td><span class="stock-quantity">${s.books_left}</span></td><td><span class="stock-value-text">&#8377;${(s.stock_value || 0).toFixed(0)}</span></td></tr>`).join('')}
       </table>
     </div>
     <div class="card"><h2>Sales by location</h2><p class="hint">Select a location to see sales by book.</p>
