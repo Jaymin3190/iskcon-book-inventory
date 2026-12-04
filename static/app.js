@@ -1018,7 +1018,7 @@ async function distributorDetails(userId, zoneId, warehouseId = null) {
 let bookQuery = '';
 let bookSearchTimer = null;
 
-function canManageBooks() { return hasAnyRole('super_admin', 'zone_admin'); }
+function canManageBooks() { return hasRole('super_admin'); }
 
 async function books() {
   const canEdit = canManageBooks();
@@ -1029,7 +1029,7 @@ async function books() {
         <input id="bookSearch" placeholder="Search title / ISBN / barcode" style="flex:1" value="${esc(bookQuery)}">
         ${canEdit ? '<button class="primary" onclick="bookForm()">+ New book</button>' : ''}
       </div>
-      ${canEdit ? '' : '<p class="hint">Only Super Admin and Zone Admin accounts can add or edit books.</p>'}
+      ${canEdit ? '' : '<p class="hint">Only Super Admin accounts can add or edit books.</p>'}
       <table>
         <tr><th>Title</th><th>Barcode</th><th>ISBN</th><th>Language</th><th>Publication</th><th>Price</th>${showCost ? '<th>Cost</th>' : ''}${canEdit ? '<th>Actions</th>' : ''}</tr>
         <tbody id="bookRows"></tbody>

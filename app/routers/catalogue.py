@@ -62,7 +62,7 @@ def lookup_barcode(barcode: str, db=Depends(get_db), user=Depends(require_roles(
 
 
 @router.post("")
-def create_book(data: BookIn, db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin"))):
+def create_book(data: BookIn, db=Depends(get_db), user=Depends(require_roles("super_admin"))):
     dup = db.execute("SELECT id FROM books WHERE barcode = ?", (data.barcode,)).fetchone()
     if dup:
         raise HTTPException(409, "A book with this barcode already exists")
@@ -80,7 +80,7 @@ def create_book(data: BookIn, db=Depends(get_db), user=Depends(require_roles("su
 
 
 @router.patch("/{book_id}")
-def update_book(book_id: int, data: BookPatch, db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin"))):
+def update_book(book_id: int, data: BookPatch, db=Depends(get_db), user=Depends(require_roles("super_admin"))):
     row = db.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
     if not row:
         raise HTTPException(404, "Book not found")
@@ -108,7 +108,7 @@ def update_book(book_id: int, data: BookPatch, db=Depends(get_db), user=Depends(
 
 
 @router.delete("/{book_id}")
-def delete_book(book_id: int, db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin"))):
+def delete_book(book_id: int, db=Depends(get_db), user=Depends(require_roles("super_admin"))):
     book = db.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
     if not book:
         raise HTTPException(404, "Book not found")
