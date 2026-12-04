@@ -123,6 +123,59 @@ class RazorpayIntegrationTests(unittest.TestCase):
         self.assertEqual(invoice["payment_mode"], "upi")
         self.assertEqual(stock, 4)
 
+    def test_distributor_bill_can_use_razorpay_and_stays_pending_until_confirmed(self):
+        admin = self.db.execute("SELECT * FROM users WHERE id = 3").fetchone()
+        data = pos.InvoiceIn(
+            location_id=2,
+            distributor_id=2,
+            customer_name="Razorpay customer",
+            customer_phone="9999999999",
+            payment_mode="razorpay",
+            items=[pos.InvoiceItemIn(barcode="1234567890", qty=1)],
+        )
+        with patch.dict(
+            os.environ,
+            {"RAZORPAY_KEY_ID": "test-key", "RAZORPAY_KEY_SECRET": "test-secret"},
+        ), patch.object(
+            pos,
+            "create_qr_code",
+            return_value={
+                "id": "qr_dist123",
+                "image_url": "https://rzp.io/i/dist123",
+            },
+        ):
+            result = pos.create_invoice(data, db=self.db, user=admin)
+
+        invoice = self.db.execute(
+            "SELECT * FROM invoices WHERE id = ?", (result["invoice_id"],)
+        ).fetchone()
+        self.assertEqual(result["status"], "pending")
+        self.assertEqual(invoice["distributor_id"], 2)
+        self.assertEqual(invoice["razorpay_qr_code_id"], "qr_dist123")
+
+        event = {
+            "event": "qr_code.credited",
+            "payload": {
+                "qr_code": {"entity": {"id": "qr_dist123"}},
+                "payment": {
+                    "entity": {
+                        "id": "pay_dist123",
+                        "status": "captured",
+                        "amount": 15025,
+                        "currency": "INR",
+                        "method": "upi",
+                    }
+                },
+            },
+        }
+        self.send_webhook(event, "event-dist-razorpay")
+        saved = self.db.execute(
+            "SELECT status, razorpay_payment_id FROM invoices WHERE id = ?",
+            (result["invoice_id"],),
+        ).fetchone()
+        self.assertEqual(saved["status"], "paid")
+        self.assertEqual(saved["razorpay_payment_id"], "pay_dist123")
+
     def test_godown_sale_can_be_credited_to_a_distributor_without_transferring_stock(self):
         admin = self.db.execute("SELECT * FROM users WHERE id = 3").fetchone()
         data = pos.InvoiceIn(

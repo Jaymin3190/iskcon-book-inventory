@@ -337,27 +337,30 @@ def create_invoice(data: InvoiceIn, db=Depends(get_db), user=Depends(require_rol
     total = round(subtotal - discount, 2)
     if data.payment_mode == "razorpay" and total <= 0:
         raise HTTPException(400, "Razorpay payments must have a positive total")
-    if data.payment_mode == "razorpay" and distributor_id is not None:
-        raise HTTPException(400, "Distributor bills cannot use Razorpay")
     if data.payment_mode == "ledger" and distributor_id is None:
         raise HTTPException(400, "Credit bills must be assigned to a distributor or zone leader")
 
     if distributor_id is not None:
-        # Only cash the distributor collected is due to the zone. A UPI or card
-        # payment reaches the temple directly, so that bill is settled at
-        # billing. For cash, an amount may be collected from the distributor at
-        # billing, in full or in part; the rest stays due to the zone.
+        # Only cash the distributor collected is due to the zone. A UPI, card
+        # or Razorpay payment reaches the temple directly, so that bill is
+        # settled at billing (Razorpay once the webhook confirms it). For cash,
+        # an amount may be collected from the distributor at billing, in full
+        # or in part; the rest stays due to the zone.
         amount_paid = 0.0
-        if data.payment_mode in ("upi", "card"):
+        if data.payment_mode == "razorpay":
+            status = "pending"
+        elif data.payment_mode in ("upi", "card"):
             amount_paid = total
-        elif data.amount_received is not None:
-            amount_paid = round(float(data.amount_received), 2)
-            if amount_paid < 0:
-                raise HTTPException(400, "Amount collected cannot be negative")
-            if amount_paid > total + 0.009:
-                raise HTTPException(400, "Amount collected cannot exceed the invoice total")
-            amount_paid = min(amount_paid, total)
-        status = invoice_status_for(total, amount_paid)
+            status = invoice_status_for(total, amount_paid)
+        else:
+            if data.amount_received is not None:
+                amount_paid = round(float(data.amount_received), 2)
+                if amount_paid < 0:
+                    raise HTTPException(400, "Amount collected cannot be negative")
+                if amount_paid > total + 0.009:
+                    raise HTTPException(400, "Amount collected cannot exceed the invoice total")
+                amount_paid = min(amount_paid, total)
+            status = invoice_status_for(total, amount_paid)
     elif data.payment_mode == "razorpay":
         amount_paid = 0
         status = "pending"

@@ -1741,7 +1741,6 @@ async function pos() {
           <select id="payMode" onchange="syncBillingPayer()">
             <option value="cash">Cash</option>
             <option value="upi">UPI</option>
-            <option value="card">Card</option>
             <option value="razorpay">Razorpay</option>
           </select>
         </div>
@@ -1785,7 +1784,7 @@ function billingCanCollectPayer() {
 
 // Only cash collected by the distributor is due to the zone. Online payments
 // reach the temple directly, so there is nothing to collect from the
-// distributor for a UPI or card bill.
+// distributor for a UPI or Razorpay bill.
 function billingCollectsCash() {
   const mode = document.getElementById('payMode')?.value || 'cash';
   return billingCanCollectPayer() && mode === 'cash';
@@ -1800,14 +1799,6 @@ function syncBillingPayer() {
   if (collectedRow) collectedRow.hidden = !collectPayer;
   const modeLabel = document.getElementById('payModeLabel');
   if (modeLabel) modeLabel.textContent = distributorBill ? 'Customer paid by' : 'Payment mode';
-  const modeSelect = document.getElementById('payMode');
-  if (modeSelect) {
-    const razorpay = [...modeSelect.options].find(option => option.value === 'razorpay');
-    if (razorpay) {
-      razorpay.disabled = distributorBill;
-      if (distributorBill && modeSelect.value === 'razorpay') modeSelect.value = 'cash';
-    }
-  }
   const collectedInput = document.getElementById('payAmountReceived');
   if (collectedInput && !collectPayer) collectedInput.value = '';
   toggleUpiQr();
@@ -1853,7 +1844,7 @@ function renderPosDistributorOptions() {
       <option value="">Walk-in customer (paid in full)</option>
       ${distributors.map(distributor => `<option value="${distributor.id}"${String(distributor.id) === previous ? ' selected' : ''}>${esc(distributor.name)}${distributor.role === 'zone_admin' ? ' (zone leader)' : ''}</option>`).join('')}
     </select>
-    <span class="hint">Only a cash bill is due to the zone; a UPI or card payment settles it at billing. A distributor bill is not added to distributor stock.</span>`;
+    <span class="hint">Only a cash bill is due to the zone; a UPI or Razorpay payment settles it at billing. A distributor bill is not added to distributor stock.</span>`;
   syncBillingPayer();
 }
 
