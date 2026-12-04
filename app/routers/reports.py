@@ -319,6 +319,7 @@ def sales_summary_report(
         ).fetchall()
     }
     locations = []
+    seen_locations = set()
     for row in location_rows:
         data = dict(row)
         data["books_sold"] = books_by_location.get(row["location_id"], 0)
@@ -328,6 +329,38 @@ def sales_summary_report(
         ):
             data[key] = money(data[key])
         locations.append(data)
+        seen_locations.add(row["location_id"])
+
+    # Keep every in-scope location in the comparison, even when it had no bills
+    # in the period. This is what makes the Godown (and quiet zones) visible in
+    # the report instead of silently disappearing from the list.
+    if id_list:
+        all_locations = db.execute(
+            """SELECT id AS location_id, code AS location_code,
+                      name AS location_name
+                 FROM locations
+                WHERE id IN ({})""".format(",".join("?" * len(id_list))),
+            id_list,
+        ).fetchall()
+    else:
+        all_locations = []
+    for row in all_locations:
+        if row["location_id"] in seen_locations:
+            continue
+        locations.append({
+            "location_id": row["location_id"],
+            "location_code": row["location_code"],
+            "location_name": row["location_name"],
+            "invoice_count": 0,
+            "books_sold": 0,
+            "total": 0.0,
+            "cash_total": 0.0,
+            "upi_total": 0.0,
+            "card_total": 0.0,
+            "razorpay_total": 0.0,
+            "ledger_total": 0.0,
+        })
+    locations.sort(key=lambda row: (-float(row["total"]), row["location_name"]))
 
     daily_by_date = {
         row["day"]: row

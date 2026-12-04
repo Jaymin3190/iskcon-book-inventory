@@ -137,7 +137,13 @@ class SalesSummaryTests(unittest.TestCase):
         )
 
         by_code = {row["location_code"]: row for row in result["locations"]}
-        self.assertEqual(set(by_code), {"ZONE-A", "ZONE-B"})
+        self.assertEqual(set(by_code), {"WH", "ZONE-A", "ZONE-B"})
+        # A location with no bills still appears, so the Godown is always in
+        # the comparison instead of vanishing from the report.
+        warehouse = by_code["WH"]
+        self.assertEqual(warehouse["invoice_count"], 0)
+        self.assertEqual(warehouse["books_sold"], 0)
+        self.assertEqual(warehouse["total"], 0)
         zone_a = by_code["ZONE-A"]
         self.assertEqual(zone_a["books_sold"], 8)
         self.assertEqual(zone_a["total"], 1400)
@@ -177,6 +183,11 @@ class SalesSummaryTests(unittest.TestCase):
         self.assertEqual(len(result["daily"]), 31)
         self.assertTrue(all(row["total"] == 0 for row in result["daily"]))
         self.assertTrue(all(m["total"] == 0 for m in result["payment_modes"]))
+        self.assertEqual(
+            {row["location_code"] for row in result["locations"]},
+            {"WH", "ZONE-A", "ZONE-B"},
+        )
+        self.assertTrue(all(row["total"] == 0 for row in result["locations"]))
 
     def test_sales_summary_rejects_an_inverted_range(self):
         with self.assertRaises(HTTPException):
