@@ -7,7 +7,7 @@ import os
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..database import get_db
-from ..services.ledger import move_stock
+from ..services.razorpay_settlement import expire_pending_invoice
 
 router = APIRouter(tags=["payments"])
 logger = logging.getLogger(__name__)
@@ -139,33 +139,13 @@ async def razorpay_webhook(request: Request, db=Depends(get_db)):
 
     received_count = qr_code.get("payments_count_received")
     if received_count == 0:
-        items = db.execute(
-            "SELECT book_id, qty FROM invoice_items WHERE invoice_id = ?",
-            (invoice["id"],),
-        ).fetchall()
-        for item in items:
-            move_stock(
+        if expire_pending_invoice(db, invoice, "Razorpay QR closed without payment"):
+            _record_system_audit(
                 db,
-                item["book_id"],
-                invoice["location_id"],
-                item["qty"],
-                "SALE_REVERSED",
-                "invoices",
+                "RAZORPAY_PAYMENT_EXPIRED",
                 invoice["id"],
-                invoice["cashier_id"],
-                "Razorpay QR closed without payment",
-                commit=False,
+                f"{invoice['invoice_number']} QR closed without payment; stock restored",
             )
-        db.execute(
-            "UPDATE invoices SET status = 'failed' WHERE id = ? AND status = 'pending'",
-            (invoice["id"],),
-        )
-        _record_system_audit(
-            db,
-            "RAZORPAY_PAYMENT_EXPIRED",
-            invoice["id"],
-            f"{invoice['invoice_number']} QR closed without payment; stock restored",
-        )
         db.commit()
         return {"ok": True, "expired": True}
 

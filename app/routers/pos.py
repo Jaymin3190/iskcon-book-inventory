@@ -22,6 +22,7 @@ from ..services.razorpay import (
     create_qr_code,
     is_configured as razorpay_is_configured,
 )
+from ..services.razorpay_settlement import expire_pending_invoice
 from ..services.scope import invoice_location_ids, location_ids
 from ..services.timezone import format_ist_date
 
@@ -467,6 +468,59 @@ def create_invoice(data: InvoiceIn, db=Depends(get_db), user=Depends(require_rol
             razorpay_qr_image_url=qr_code["image_url"],
         )
     return result
+
+
+@router.post("/invoices/{invoice_id}/razorpay/cancel")
+def cancel_razorpay_invoice(
+    invoice_id: int,
+    db=Depends(get_db),
+    user=Depends(require_roles("super_admin", "zone_admin", "distributor", "temple")),
+):
+    """Void an unpaid Razorpay QR and put the reserved stock back."""
+    inv = db.execute("SELECT * FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
+    if not inv:
+        raise HTTPException(404, "Invoice not found")
+    if inv["location_id"] not in invoice_location_ids(db, user):
+        raise HTTPException(403, "Forbidden")
+    if user["role"] == "distributor" and user["id"] not in (
+        inv["cashier_id"],
+        inv["distributor_id"],
+    ):
+        raise HTTPException(403, "Distributors can only cancel their own bills")
+    if not inv["razorpay_qr_code_id"]:
+        raise HTTPException(400, "This invoice is not a Razorpay invoice")
+    if inv["status"] != "pending":
+        raise HTTPException(409, "Only a pending Razorpay invoice can be cancelled")
+
+    try:
+        close_qr_code(inv["razorpay_qr_code_id"])
+    except RazorpayError as error:
+        # Razorpay refuses to close a QR that has already been paid.
+        raise HTTPException(
+            409,
+            "Razorpay could not cancel this QR; the payment may already be received. "
+            "Check the payment status instead.",
+        ) from error
+
+    # The qr_code.closed webhook may win the race and settle the invoice first.
+    current = db.execute(
+        "SELECT * FROM invoices WHERE id = ?", (invoice_id,)
+    ).fetchone()
+    if current["status"] == "paid":
+        raise HTTPException(409, "This invoice has already been paid")
+    if current["status"] == "pending" and expire_pending_invoice(
+        db, current, "Razorpay QR cancelled without payment"
+    ):
+        log_audit(
+            db,
+            user["id"],
+            "RAZORPAY_PAYMENT_CANCELLED",
+            "invoices",
+            invoice_id,
+            f"{inv['invoice_number']} QR cancelled without payment; stock restored",
+            user["username"],
+        )
+    return {"ok": True, "cancelled": True}
 
 
 @router.get("/invoices/{invoice_id}")

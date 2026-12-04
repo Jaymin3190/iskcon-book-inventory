@@ -2692,15 +2692,26 @@ function showSavedInvoice(invoice, detail) {
   prepareInvoicePdf(invoice.invoice_id);
 }
 
-function finishSavedInvoice() {
-  closeModal();
-  const fields = ['custName', 'custPhone', 'payRef', 'discount', 'payAmountReceived'];
-  fields.forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+function resetBillingForm() {
   state.cart = [];
   state.lastInvoice = null;
   state.invoicePdf = null;
   state.pendingPayment = null;
+  state.razorpayAutoTried = null;
+  ['custName', 'custPhone', 'payRef', 'discount', 'payAmountReceived'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+  const mode = document.getElementById('payMode');
+  if (mode) mode.value = 'cash';
   renderCart();
+  toggleUpiQr();
+  document.getElementById('scanInput')?.focus();
+}
+
+function finishSavedInvoice() {
+  closeModal();
+  resetBillingForm();
   refreshCurrent();
 }
 
@@ -2877,12 +2888,44 @@ function showPendingPayment(invoice) {
     </div>
     <p id="razorpayPaymentStatus" class="hint">Waiting for payment confirmation — this screen updates itself.</p>
     <button class="primary" onclick="checkInvoicePayment()">Check payment status</button>
-    <button class="action" onclick="stopPaymentPolling(); closeModal(); refreshCurrent()">Close</button>`);
+    <button class="danger" onclick="cancelPendingPayment()">Cancel payment</button>
+    <button class="action" onclick="stopPaymentPolling(); closeModal(); refreshCurrent()">Close (keep pending)</button>`);
   startPaymentPolling(invoice.invoice_id ?? state.pendingPayment?.invoiceId);
+}
+
+async function cancelPendingPayment() {
+  const pending = state.pendingPayment;
+  if (!pending) return;
+  if (!window.confirm(
+    'Cancel this Razorpay payment? The customer cannot scan this QR afterwards, and the reserved stock will be returned.'
+  )) return;
+  paymentCancelBusy = true;
+  stopPaymentPolling();
+  const statusEl = document.getElementById('razorpayPaymentStatus');
+  if (statusEl) statusEl.textContent = 'Cancelling the QR and restoring stock...';
+  try {
+    await api(`/api/pos/invoices/${pending.invoiceId}/razorpay/cancel`, { method: 'POST' });
+  } catch (e) {
+    // The customer may have paid at the same moment; check before reporting.
+    paymentCancelBusy = false;
+    await checkInvoicePayment(pending.invoiceId, { silent: true });
+    if (state.pendingPayment) {
+      if (statusEl) statusEl.textContent = e.message;
+      toast(e.message, 'error');
+    }
+    return;
+  }
+  stopPaymentPolling();
+  closeModal();
+  resetBillingForm();
+  paymentCancelBusy = false;
+  toast('Razorpay payment cancelled; stock restored', 'info');
+  refreshCurrent();
 }
 
 let paymentPollTimer = null;
 let paymentPollBusy = false;
+let paymentCancelBusy = false;
 
 function stopPaymentPolling() {
   if (paymentPollTimer) {
@@ -2921,6 +2964,7 @@ async function checkInvoicePayment(invoiceId, options = {}) {
   if (statusEl && !silent) statusEl.textContent = 'Checking with the server...';
   try {
     const invoice = await api('/api/pos/invoices/' + id);
+    if (paymentCancelBusy) return;
     if (invoice.status === 'paid') {
       stopPaymentPolling();
       const confirmed = pending || {

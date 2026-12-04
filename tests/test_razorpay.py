@@ -434,6 +434,57 @@ class RazorpayIntegrationTests(unittest.TestCase):
         self.assertEqual(invoice_count, 0)
         self.assertEqual(stock, 5)
 
+    def test_cancelling_pending_qr_restores_stock_and_marks_failed(self):
+        result = self.create_pending_invoice()
+        with patch.object(pos, "close_qr_code") as close:
+            cancelled = pos.cancel_razorpay_invoice(
+                result["invoice_id"], db=self.db, user=self.user
+            )
+        invoice = self.db.execute(
+            "SELECT status FROM invoices WHERE id = ?", (result["invoice_id"],)
+        ).fetchone()
+        stock = self.db.execute(
+            "SELECT qty FROM stock WHERE book_id = 1 AND location_id = 2"
+        ).fetchone()["qty"]
+        self.assertEqual(cancelled, {"ok": True, "cancelled": True})
+        close.assert_called_once_with("qr_test123")
+        self.assertEqual(invoice["status"], "failed")
+        self.assertEqual(stock, 5)
+
+    def test_cancel_keeps_invoice_pending_when_razorpay_refuses_to_close(self):
+        result = self.create_pending_invoice()
+        with patch.object(
+            pos, "close_qr_code", side_effect=RazorpayError("already paid")
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                pos.cancel_razorpay_invoice(
+                    result["invoice_id"], db=self.db, user=self.user
+                )
+        invoice = self.db.execute(
+            "SELECT status FROM invoices WHERE id = ?", (result["invoice_id"],)
+        ).fetchone()
+        stock = self.db.execute(
+            "SELECT qty FROM stock WHERE book_id = 1 AND location_id = 2"
+        ).fetchone()["qty"]
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertEqual(invoice["status"], "pending")
+        self.assertEqual(stock, 4)
+
+    def test_paid_qr_cannot_be_cancelled(self):
+        result = self.create_pending_invoice()
+        self.db.execute(
+            "UPDATE invoices SET status = 'paid' WHERE id = ?",
+            (result["invoice_id"],),
+        )
+        self.db.commit()
+        with patch.object(pos, "close_qr_code") as close:
+            with self.assertRaises(HTTPException) as raised:
+                pos.cancel_razorpay_invoice(
+                    result["invoice_id"], db=self.db, user=self.user
+                )
+        self.assertEqual(raised.exception.status_code, 409)
+        close.assert_not_called()
+
     def test_credited_webhook_confirms_only_matching_payment_and_is_idempotent(self):
         invoice = self.create_pending_invoice()
         event = {
