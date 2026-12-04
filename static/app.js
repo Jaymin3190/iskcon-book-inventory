@@ -1,4 +1,4 @@
-const state = { token: localStorage.getItem('tk') || '', user: null, activeTab: 'dashboard', books: [], scCountId: null, cart: [], distributorSales: [], locations: [], posDistributors: [], zones: [], zoneDistributors: [], auditRows: [], stockRows: [], damagedRows: [], payZoneAdmins: [], payPendingRows: [], payPendingPicked: new Set(), invoicePdf: null, dailyZoneDays: 14, salesSummary: null, reportBestSellers: [], reportZoneId: null, reportPreset: 'this_month', reportFrom: '', reportTo: '' };
+const state = { token: localStorage.getItem('tk') || '', user: null, activeTab: 'dashboard', books: [], scCountId: null, cart: [], distributorSales: [], distributorSalesPage: 1, locations: [], posDistributors: [], zones: [], zoneDistributors: [], auditRows: [], stockRows: [], damagedRows: [], payZoneAdmins: [], payPendingRows: [], payPendingPicked: new Set(), invoicePdf: null, dailyZoneDays: 14, salesSummary: null, reportBestSellers: [], reportZoneId: null, reportPreset: 'this_month', reportFrom: '', reportTo: '' };
 
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
@@ -4321,6 +4321,7 @@ async function reports() {
   }
   state.salesSummary = salesSummary;
   state.distributorSales = distributorSales;
+  state.distributorSalesPage = 1;
   state.reportBestSellers = canViewSalesSummary
     ? (salesSummary?.best_sellers || [])
     : byBook;
@@ -4692,18 +4693,41 @@ function exportAllReports() {
 
 function renderDistributorSalesRows(rows) {
   if (!rows.length) return '<p class="hint">No distributor sales found for this period.</p>';
+  const pageSize = 10;
+  const pageCount = Math.ceil(rows.length / pageSize);
+  const page = Math.min(Math.max(state.distributorSalesPage || 1, 1), pageCount);
+  const pageRows = rows.slice((page - 1) * pageSize, page * pageSize);
   const totalQty = rows.reduce((sum, row) => sum + Number(row.qty || 0), 0);
   const totalAmount = rows.reduce((sum, row) => sum + Number(row.amount || 0), 0);
+  const firstRow = (page - 1) * pageSize + 1;
+  const lastRow = Math.min(page * pageSize, rows.length);
   return `<div class="table-scroll report-table-scroll"><table class="sortable-table">
     <tr><th>Date</th><th>Bill</th><th>Distributor</th><th>Location</th><th>Book</th><th>Qty</th><th>Payment mode</th><th>Amount</th></tr>
-    ${rows.map(sale => `<tr>
+    ${pageRows.map(sale => `<tr>
       <td>${esc(formatAuditTime(sale.sold_at))}</td><td>${esc(sale.invoice_number)}</td>
       <td>${esc(sale.distributor_name)} (${esc(sale.distributor_username)})</td>
       <td>${esc(sale.location_name)}</td><td>${esc(sale.book_title)}</td><td>${sale.qty}</td>
       <td>${esc(sale.payment_mode.toUpperCase())}</td><td>\u20B9${reportMoney(sale.amount)}</td>
     </tr>`).join('')}
     <tr class="report-total-row"><th colspan="5">Total</th><th>${totalQty}</th><th></th><th>\u20B9${reportMoney(totalAmount)}</th></tr>
-  </table></div>`;
+  </table></div>
+  <div class="report-pagination" aria-label="Distributor sales pagination">
+    <span class="hint">Showing ${firstRow}\u2013${lastRow} of ${rows.length} rows</span>
+    <div class="report-pagination-actions">
+      <button class="action" onclick="setDistributorSalesPage(${page - 1})" aria-label="Previous page"${page === 1 ? ' disabled' : ''}>Previous</button>
+      <span class="hint">Page ${page} of ${pageCount}</span>
+      <button class="action" onclick="setDistributorSalesPage(${page + 1})" aria-label="Next page"${page === pageCount ? ' disabled' : ''}>Next</button>
+    </div>
+  </div>`;
+}
+
+function setDistributorSalesPage(page) {
+  const pageCount = Math.ceil(state.distributorSales.length / 10);
+  state.distributorSalesPage = Math.min(Math.max(Number(page) || 1, 1), Math.max(pageCount, 1));
+  const table = document.getElementById('distributorSalesTable');
+  if (!table) return;
+  table.innerHTML = renderDistributorSalesRows(state.distributorSales);
+  enhanceTableFilters();
 }
 
 function exportDistributorSales() {

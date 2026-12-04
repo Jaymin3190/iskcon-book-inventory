@@ -255,6 +255,12 @@ tr:hover td { background: #fbf7ec; }
 .report-controls-head h2,
 .report-card-head h2 { margin: 0; }
 .report-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.report-pagination {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; flex-wrap: wrap; margin-top: 12px;
+}
+.report-pagination-actions { display: flex; align-items: center; gap: 8px; }
+.report-pagination button:disabled { opacity: .5; cursor: not-allowed; }
 .report-controls .toolbar { margin-top: 10px; }
 .report-delta { display: block; margin-top: 4px; font-size: 11px; font-weight: 600; }
 .report-delta.up { color: #2e6b32; }
@@ -281,7 +287,7 @@ tr:hover td { background: #fbf7ec; }
   @page { margin: 12mm; }
   body { background: #fff; }
   .sidebar, .topbar, #sidebarOverlay, #menuToggle, #toast,
-  .table-filter-bar, .table-top-scroll, .report-actions,
+  .table-filter-bar, .table-top-scroll, .report-actions, .report-pagination,
   .report-controls .toolbar { display: none !important; }
   .app-main { margin-left: 0; }
   main#content { max-width: none; padding: 0; }
