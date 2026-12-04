@@ -1,4 +1,4 @@
-const state = { token: localStorage.getItem('tk') || '', user: null, activeTab: 'dashboard', books: [], scCountId: null, cart: [], distributorSales: [], distributorSalesPage: 1, locations: [], posDistributors: [], zones: [], zoneDistributors: [], auditRows: [], stockRows: [], damagedRows: [], payZoneAdmins: [], payPendingRows: [], payPendingPicked: new Set(), invoicePdf: null, dailyZoneDays: 14, salesSummary: null, reportBestSellers: [], reportZoneId: null, reportPreset: 'this_month', reportFrom: '', reportTo: '' };
+const state = { token: localStorage.getItem('tk') || '', user: null, activeTab: 'dashboard', books: [], scCountId: null, cart: [], distributorSales: [], locations: [], posDistributors: [], zones: [], zoneDistributors: [], auditRows: [], stockRows: [], damagedRows: [], payZoneAdmins: [], payPendingRows: [], payPendingPicked: new Set(), invoicePdf: null, dailyZoneDays: 14, salesSummary: null, reportBestSellers: [], reportZoneId: null, reportPreset: 'this_month', reportFrom: '', reportTo: '' };
 
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
@@ -106,6 +106,7 @@ function navButton(tab) {
 /* ---- table filters ---- */
 // Tables with editable cells opt out: hiding a row while someone is typing in it would lose their place.
 const TABLE_FILTER_SKIP = new Set(['cartTable', 'scTable', 'payPendingTable', 'payDetailTable']);
+const TABLE_PAGE_SIZE = 10;
 
 function isTableHeaderRow(row) {
   if (row.parentElement && row.parentElement.tagName === 'THEAD') return true;
@@ -133,22 +134,90 @@ function tableFilterBar(table) {
     <button type="button" class="table-filter-clear" hidden>Clear</button>`;
   anchor.parentNode.insertBefore(bar, anchor);
   const input = bar.querySelector('.table-filter-input');
-  input.addEventListener('input', () => applyTableFilter(table));
+  input.addEventListener('input', () => applyTableFilter(table, true));
   input.addEventListener('keydown', e => {
     if (e.key !== 'Escape') return;
     e.stopPropagation();
-    if (input.value) { input.value = ''; applyTableFilter(table); }
+    if (input.value) { input.value = ''; applyTableFilter(table, true); }
   });
   bar.querySelector('.table-filter-clear').addEventListener('click', () => {
     input.value = '';
-    applyTableFilter(table);
+    applyTableFilter(table, true);
     input.focus();
   });
   table._tableFilterBar = bar;
   return bar;
 }
 
-function applyTableFilter(table) {
+function tablePaginationBar(table) {
+  if (table._tablePaginationBar && table._tablePaginationBar.isConnected) return table._tablePaginationBar;
+  const anchor = table.closest('.table-scroll') || table;
+  const bar = document.createElement('div');
+  bar.className = 'table-pagination';
+  bar.setAttribute('aria-label', 'Table pagination');
+  bar.innerHTML = `
+    <span class="table-pagination-count hint" aria-live="polite"></span>
+    <div class="table-pagination-actions">
+      <button type="button" class="action table-pagination-previous">Previous</button>
+      <span class="table-pagination-page hint"></span>
+      <button type="button" class="action table-pagination-next">Next</button>
+    </div>`;
+  anchor.parentNode.insertBefore(bar, anchor.nextSibling);
+  bar.querySelector('.table-pagination-previous').addEventListener('click', () => {
+    setTablePage(table, table._tablePaginationPage - 1);
+  });
+  bar.querySelector('.table-pagination-next').addEventListener('click', () => {
+    setTablePage(table, table._tablePaginationPage + 1);
+  });
+  table._tablePaginationBar = bar;
+  return bar;
+}
+
+function updateTablePagination(table) {
+  const rows = tableFilterRows(table);
+  const matchingRows = rows.filter(row => row._tableFilterMatch !== false);
+  const pageCount = Math.max(1, Math.ceil(matchingRows.length / TABLE_PAGE_SIZE));
+  const page = Math.min(Math.max(table._tablePaginationPage || 1, 1), pageCount);
+  table._tablePaginationPage = page;
+  const firstIndex = (page - 1) * TABLE_PAGE_SIZE;
+  const lastIndex = Math.min(firstIndex + TABLE_PAGE_SIZE, matchingRows.length);
+  const visibleRows = new Set(matchingRows.slice(firstIndex, lastIndex));
+  rows.forEach(row => {
+    const matches = row._tableFilterMatch !== false;
+    const onPage = visibleRows.has(row);
+    row.classList.toggle('table-filter-hidden', !matches);
+    row.classList.toggle('table-pagination-hidden', matches && !onPage);
+    row.hidden = !matches || !onPage;
+  });
+
+  const bar = tablePaginationBar(table);
+  bar.hidden = rows.length <= TABLE_PAGE_SIZE;
+  bar.querySelector('.table-pagination-count').textContent = matchingRows.length
+    ? `Showing ${firstIndex + 1}\u2013${lastIndex} of ${matchingRows.length} rows`
+    : 'Showing 0 rows';
+  bar.querySelector('.table-pagination-page').textContent = `Page ${page} of ${pageCount}`;
+  bar.querySelector('.table-pagination-previous').disabled = page <= 1;
+  bar.querySelector('.table-pagination-next').disabled = page >= pageCount;
+  updateTableTopScrolls();
+}
+
+function setTablePage(table, page) {
+  const rows = tableFilterRows(table).filter(row => row._tableFilterMatch !== false);
+  const pageCount = Math.max(1, Math.ceil(rows.length / TABLE_PAGE_SIZE));
+  table._tablePaginationPage = Math.min(Math.max(Number(page) || 1, 1), pageCount);
+  updateTablePagination(table);
+  table.dispatchEvent(new Event('tablepagechange'));
+}
+
+function showTableRow(row) {
+  const table = row.closest('table');
+  if (!table) return;
+  const index = tableFilterRows(table).indexOf(row);
+  if (index < 0) return;
+  setTablePage(table, Math.floor(index / TABLE_PAGE_SIZE) + 1);
+}
+
+function applyTableFilter(table, resetPage = false) {
   const bar = table._tableFilterBar;
   if (!bar || !bar.isConnected) return;
   const input = bar.querySelector('.table-filter-input');
@@ -156,16 +225,16 @@ function applyTableFilter(table) {
   const clear = bar.querySelector('.table-filter-clear');
   const query = input.value.trim().toLowerCase();
   const rows = tableFilterRows(table);
-  let shown = 0;
+  let matches = 0;
   rows.forEach(row => {
-    const match = !query || row.textContent.toLowerCase().includes(query);
-    row.hidden = !match;
-    if (match) shown++;
+    row._tableFilterMatch = !query || row.textContent.toLowerCase().includes(query);
+    if (row._tableFilterMatch) matches++;
   });
   bar.hidden = rows.length === 0;
-  count.textContent = query ? `${shown} of ${rows.length}` : `${rows.length} ${rows.length === 1 ? 'row' : 'rows'}`;
+  count.textContent = query ? `${matches} of ${rows.length}` : `${rows.length} ${rows.length === 1 ? 'row' : 'rows'}`;
   clear.hidden = !query;
-  updateTableTopScrolls();
+  if (resetPage) table._tablePaginationPage = 1;
+  updateTablePagination(table);
 }
 
 function updateTableTopScrolls() {
@@ -235,9 +304,7 @@ function sortTableBy(table, columnIndex, header) {
   [...table.rows[0].cells].forEach(cell => delete cell.dataset.sortDir);
   header.dataset.sortDir = direction;
 
-  const body = [...table.rows].slice(1);
-  const dataRows = body.filter(row => !row.classList.contains('report-total-row'));
-  const totalRows = body.filter(row => row.classList.contains('report-total-row'));
+  const dataRows = tableFilterRows(table);
   dataRows.sort((a, b) => {
     const result = compareSortValues(
       sortCellValue(a.cells[columnIndex]),
@@ -245,10 +312,10 @@ function sortTableBy(table, columnIndex, header) {
     );
     return direction === 'asc' ? result : -result;
   });
-  const parent = table.tBodies[0] || table;
+  const parent = dataRows[0]?.parentElement || table.tBodies[0] || table;
   dataRows.forEach(row => parent.appendChild(row));
-  totalRows.forEach(row => parent.appendChild(row));
-  updateTableTopScrolls();
+  table._tablePaginationPage = 1;
+  updateTablePagination(table);
 }
 
 function setupSortableTables(root) {
@@ -279,9 +346,13 @@ function enhanceTableFilters() {
   roots.forEach(root => {
     if (!root) return;
     root.querySelectorAll('table').forEach(table => {
-      if (TABLE_FILTER_SKIP.has(table.id)) return;
-      tableFilterBar(table);
-      applyTableFilter(table);
+      if (TABLE_FILTER_SKIP.has(table.id)) {
+        tableFilterRows(table).forEach(row => { row._tableFilterMatch = true; });
+        updateTablePagination(table);
+      } else {
+        tableFilterBar(table);
+        applyTableFilter(table);
+      }
     });
     setupTableTopScrolls(root);
     setupSortableTables(root);
@@ -1221,7 +1292,7 @@ async function scCreate() {
     <br><button class="primary" onclick="scComplete()">Complete count</button>`);
   bindScan(b => {
     const row = document.querySelector(`#scTable tr[data-barcode="${b.barcode}"]`);
-    if (row) { row.scrollIntoView({ block: 'center' }); row.style.background = '#fff3cd'; row.querySelector('input').focus(); }
+    if (row) { showTableRow(row); row.scrollIntoView({ block: 'center' }); row.style.background = '#fff3cd'; row.querySelector('input').focus(); }
     else toast('No count row for that book', 'error');
   });
 }
@@ -1861,6 +1932,7 @@ function renderCart() {
       <td>&#8377;${(i.price * i.qty).toFixed(2)}</td>
       <td><button class="danger" onclick="removeCart(${idx})">x</button></td>
     </tr>`).join('');
+  updateTablePagination(table);
   document.getElementById('cartTotal').textContent = `&#8377;${total.toFixed(2)}`;
   document.getElementById('cartTotal').innerHTML = `&#8377;${total.toFixed(2)}`;
   const hint = document.getElementById('payAmountHint');
@@ -3483,7 +3555,7 @@ async function payments() {
           <td>${money(z.total_collected)}</td>
           <td>${tallyAction(z)}</td>
         </tr>`).join('')}
-        <tr><td class="hint">Total</td><td>${money(cashCollectedTotal)}</td><td>${money(handedOverTotal)}</td><td><strong>${money(pendingTotal)}</strong></td><td>${money(onlineTotal)}</td><td>${money(collectedTotal)}</td><td></td></tr>
+        <tr class="report-total-row"><td class="hint">Total</td><td>${money(cashCollectedTotal)}</td><td>${money(handedOverTotal)}</td><td><strong>${money(pendingTotal)}</strong></td><td>${money(onlineTotal)}</td><td>${money(collectedTotal)}</td><td></td></tr>
       </table></div>` : '<p class="hint">No zone collections recorded yet.</p>'}
     </div>` : ''}
     <div class="card">
@@ -3533,13 +3605,13 @@ async function paymentForm(zoneUserId = null) {
       </select>
     </div>
     <div class="form-row"><label>Filter by distributor</label>
-      <select id="payDistributorFilter" onchange="paymentPendingRender()" disabled>
+      <select id="payDistributorFilter" onchange="paymentPendingFilterChange()" disabled>
         <option value="">All bills</option>
       </select>
     </div>
     <p id="payError" class="error"></p>
     <h4>Pending cash receipts</h4>
-    <p class="hint">Tick the receipts being handed over. Use the header checkbox to select all visible receipts, or filter by distributor to narrow the list. Only cash that this zone's leaders and distributors have collected and not yet handed over appears here.</p>
+    <p class="hint">Tick the receipts being handed over. Use the header checkbox to select all receipts on the current page, or filter by distributor to narrow the list. Only cash that this zone's leaders and distributors have collected and not yet handed over appears here.</p>
     <p id="payPendingTotal" class="hint"></p>
     <div class="table-scroll"><table id="payPendingTable"></table></div>
     <div class="pay-total"><strong>Selected:</strong> <span id="payTotal">&#8377;0.00</span> <span id="payCount" class="hint">No receipts selected</span></div>
@@ -3593,13 +3665,18 @@ function paymentPendingVisibleRows() {
 function paymentPendingRender() {
   const table = document.getElementById('payPendingTable');
   if (!table) return;
+  if (!table._paymentPageSyncReady) {
+    table._paymentPageSyncReady = true;
+    table.addEventListener('tablepagechange', paymentPendingSyncPickAll);
+  }
   const filter = document.getElementById('payDistributorFilter');
   const picked = state.payPendingPicked;
   const rows = paymentPendingVisibleRows();
-  const allChecked = rows.length > 0 && rows.every(r => picked.has(r.invoice_number));
-  const someChecked = rows.some(r => picked.has(r.invoice_number));
+  const pageRows = paymentPendingPageRows();
+  const allChecked = pageRows.length > 0 && pageRows.every(r => picked.has(r.invoice_number));
+  const someChecked = pageRows.some(r => picked.has(r.invoice_number));
   table.innerHTML = `<tr>
-      <th class="pay-pick-head"><input type="checkbox" id="payPickAll" ${allChecked ? 'checked' : ''} onchange="paymentToggleAll(this.checked)" aria-label="Select all pending receipts"></th>
+      <th class="pay-pick-head"><input type="checkbox" id="payPickAll" ${allChecked ? 'checked' : ''} onchange="paymentToggleAll(this.checked)" aria-label="Select all pending receipts on this page"></th>
       <th>Receipt</th><th>Billed by</th><th>Date</th><th>Invoice total</th><th>Available cash</th>
     </tr>` +
     (rows.map(r => `<tr>
@@ -3610,6 +3687,7 @@ function paymentPendingRender() {
       <td>&#8377;${Number(r.invoice_total || 0).toFixed(2)}</td>
       <td><strong>&#8377;${Number(r.remittable || 0).toFixed(2)}</strong></td>
     </tr>`).join('') || `<tr><td colspan="6" class="hint">${filter && filter.value ? 'No pending cash receipts from this distributor.' : 'No pending cash receipts for this zone admin.'}</td></tr>`);
+  updateTablePagination(table);
   const head = document.getElementById('payPickAll');
   if (head) head.indeterminate = someChecked && !allChecked;
   const pendingEl = document.getElementById('payPendingTotal');
@@ -3623,6 +3701,21 @@ function paymentPendingRender() {
   paymentUpdateSummary();
 }
 
+function paymentPendingFilterChange() {
+  const table = document.getElementById('payPendingTable');
+  if (table) table._tablePaginationPage = 1;
+  paymentPendingRender();
+}
+
+function paymentPendingPageRows() {
+  const rows = paymentPendingVisibleRows();
+  const table = document.getElementById('payPendingTable');
+  const pageCount = Math.max(1, Math.ceil(rows.length / TABLE_PAGE_SIZE));
+  const page = Math.min(Math.max(table?._tablePaginationPage || 1, 1), pageCount);
+  if (table) table._tablePaginationPage = page;
+  return rows.slice((page - 1) * TABLE_PAGE_SIZE, page * TABLE_PAGE_SIZE);
+}
+
 function paymentTogglePick(el) {
   const number = el.dataset.receipt;
   if (!number) return;
@@ -3633,7 +3726,7 @@ function paymentTogglePick(el) {
 }
 
 function paymentToggleAll(checked) {
-  paymentPendingVisibleRows().forEach(r => {
+  paymentPendingPageRows().forEach(r => {
     if (checked) state.payPendingPicked.add(r.invoice_number);
     else state.payPendingPicked.delete(r.invoice_number);
   });
@@ -3643,7 +3736,7 @@ function paymentToggleAll(checked) {
 function paymentPendingSyncPickAll() {
   const head = document.getElementById('payPickAll');
   if (!head) return;
-  const rows = paymentPendingVisibleRows();
+  const rows = paymentPendingPageRows();
   const picked = state.payPendingPicked;
   head.checked = rows.length > 0 && rows.every(r => picked.has(r.invoice_number));
   head.indeterminate = !head.checked && rows.some(r => picked.has(r.invoice_number));
@@ -3733,7 +3826,7 @@ async function paymentDetail(paymentId) {
         <td><strong>&#8377;${Number(i.amount).toFixed(2)}</strong></td>
         <td>&#8377;${Number(i.balance_due || 0).toFixed(2)}</td>
       </tr>`).join('')}
-      <tr><td colspan="6" style="text-align:right"><strong>Total cash received</strong></td><td><strong>&#8377;${Number(p.amount).toFixed(2)}</strong></td><td></td></tr>
+      <tr class="report-total-row"><td colspan="6" style="text-align:right"><strong>Total cash received</strong></td><td><strong>&#8377;${Number(p.amount).toFixed(2)}</strong></td><td></td></tr>
     </table></div>
     ${p.note ? `<p class="hint">Note: ${esc(p.note)}</p>` : ''}
     <div class="toolbar" style="margin-top:14px">
@@ -4321,7 +4414,6 @@ async function reports() {
   }
   state.salesSummary = salesSummary;
   state.distributorSales = distributorSales;
-  state.distributorSalesPage = 1;
   state.reportBestSellers = canViewSalesSummary
     ? (salesSummary?.best_sellers || [])
     : byBook;
@@ -4693,41 +4785,18 @@ function exportAllReports() {
 
 function renderDistributorSalesRows(rows) {
   if (!rows.length) return '<p class="hint">No distributor sales found for this period.</p>';
-  const pageSize = 10;
-  const pageCount = Math.ceil(rows.length / pageSize);
-  const page = Math.min(Math.max(state.distributorSalesPage || 1, 1), pageCount);
-  const pageRows = rows.slice((page - 1) * pageSize, page * pageSize);
   const totalQty = rows.reduce((sum, row) => sum + Number(row.qty || 0), 0);
   const totalAmount = rows.reduce((sum, row) => sum + Number(row.amount || 0), 0);
-  const firstRow = (page - 1) * pageSize + 1;
-  const lastRow = Math.min(page * pageSize, rows.length);
   return `<div class="table-scroll report-table-scroll"><table class="sortable-table">
     <tr><th>Date</th><th>Bill</th><th>Distributor</th><th>Location</th><th>Book</th><th>Qty</th><th>Payment mode</th><th>Amount</th></tr>
-    ${pageRows.map(sale => `<tr>
+    ${rows.map(sale => `<tr>
       <td>${esc(formatAuditTime(sale.sold_at))}</td><td>${esc(sale.invoice_number)}</td>
       <td>${esc(sale.distributor_name)} (${esc(sale.distributor_username)})</td>
       <td>${esc(sale.location_name)}</td><td>${esc(sale.book_title)}</td><td>${sale.qty}</td>
       <td>${esc(sale.payment_mode.toUpperCase())}</td><td>\u20B9${reportMoney(sale.amount)}</td>
     </tr>`).join('')}
     <tr class="report-total-row"><th colspan="5">Total</th><th>${totalQty}</th><th></th><th>\u20B9${reportMoney(totalAmount)}</th></tr>
-  </table></div>
-  <div class="report-pagination" aria-label="Distributor sales pagination">
-    <span class="hint">Showing ${firstRow}\u2013${lastRow} of ${rows.length} rows</span>
-    <div class="report-pagination-actions">
-      <button class="action" onclick="setDistributorSalesPage(${page - 1})" aria-label="Previous page"${page === 1 ? ' disabled' : ''}>Previous</button>
-      <span class="hint">Page ${page} of ${pageCount}</span>
-      <button class="action" onclick="setDistributorSalesPage(${page + 1})" aria-label="Next page"${page === pageCount ? ' disabled' : ''}>Next</button>
-    </div>
-  </div>`;
-}
-
-function setDistributorSalesPage(page) {
-  const pageCount = Math.ceil(state.distributorSales.length / 10);
-  state.distributorSalesPage = Math.min(Math.max(Number(page) || 1, 1), Math.max(pageCount, 1));
-  const table = document.getElementById('distributorSalesTable');
-  if (!table) return;
-  table.innerHTML = renderDistributorSalesRows(state.distributorSales);
-  enhanceTableFilters();
+  </table></div>`;
 }
 
 function exportDistributorSales() {
