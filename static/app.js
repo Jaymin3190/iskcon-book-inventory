@@ -1,4 +1,4 @@
-const state = { token: localStorage.getItem('tk') || '', user: null, activeTab: 'dashboard', books: [], scCountId: null, cart: [], distributorSales: [], locations: [], posDistributors: [], zones: [], zoneDistributors: [], auditRows: [], stockRows: [], damagedRows: [], payZoneAdmins: [], payPendingRows: [], payPendingPicked: new Set(), invoicePdf: null, dailyZoneDays: 14, salesSummary: null, reportBestSellers: [], reportZoneId: null, reportPreset: 'this_month', reportFrom: '', reportTo: '' };
+const state = { token: localStorage.getItem('tk') || '', user: null, activeTab: 'dashboard', books: [], scCountId: null, cart: [], distributorSales: [], locations: [], posDistributors: [], zones: [], zoneDistributors: [], auditRows: [], stockRows: [], damagedRows: [], payZoneAdmins: [], payPendingRows: [], payPendingPicked: new Set(), invoicePdf: null, dailyZoneDays: 14, salesSummary: null, reportBestSellers: [], reportZoneId: null, reportPreset: 'this_month', reportFrom: '', reportTo: '', bankOverview: null };
 
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
@@ -65,6 +65,7 @@ const TABS = [
   { id: 'returns', label: 'Returns', roles: ['super_admin', 'zone_admin', 'temple'] },
   { id: 'pos', label: 'POS Billing', roles: ['super_admin', 'zone_admin', 'distributor', 'temple'] },
   { id: 'payments', label: 'Payment In', roles: ['super_admin', 'zone_admin', 'temple'] },
+  { id: 'bank', label: 'Bank Deposits', roles: ['super_admin'] },
   { id: 'reports', label: 'Reports', roles: ['super_admin', 'zone_admin', 'temple'] },
   { id: 'finance', label: 'Profit & Loss', roles: ['super_admin', 'zone_admin', 'temple'] },
   { id: 'audit', label: 'Audit Trail', roles: ['super_admin', 'zone_admin'] },
@@ -75,7 +76,7 @@ const TABS = [
 const TAB_GROUPS = [
   { label: 'Overview', tabs: ['dashboard'] },
   { label: 'Catalogue', tabs: ['books', 'stock'] },
-  { label: 'Operations', tabs: ['transfers', 'purchases', 'returns', 'pos', 'payments'] },
+  { label: 'Operations', tabs: ['transfers', 'purchases', 'returns', 'pos', 'payments', 'bank'] },
   { label: 'Insights', tabs: ['reports', 'finance', 'audit'] },
   { label: 'Administration', tabs: ['users', 'locations'] },
 ];
@@ -89,6 +90,7 @@ const NAV_ICONS = {
   returns: '<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/>',
   pos: '<circle cx="9" cy="20" r="1"/><circle cx="18" cy="20" r="1"/><path d="M2 3h3l2.4 11.2a2 2 0 0 0 2 1.6h7.8a2 2 0 0 0 2-1.6L21 7H6"/>',
   payments: '<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01"/><path d="M18 12h.01"/>',
+  bank: '<path d="M3 10h18"/><path d="M5 10v9"/><path d="M9 10v9"/><path d="M15 10v9"/><path d="M19 10v9"/><path d="M3 21h18"/><path d="m12 3 9 5H3l9-5z"/>',
   reports: '<path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-7"/><path d="M22 20H2"/>',
   finance: '<path d="M3 17l6-6 4 4 8-8"/><path d="M17 7h4v4"/>',
   audit: '<path d="M9 2h6a1 1 0 0 1 1 1v2H8V3a1 1 0 0 1 1-1z"/><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2"/><path d="M8 11h8"/><path d="M8 15h8"/><path d="M8 19h5"/>',
@@ -362,7 +364,7 @@ function enhanceTableFilters() {
 
 window.addEventListener('resize', updateTableTopScrolls);
 
-const RENDER = { dashboard, books, stock, transfers: renderTransfers, purchases, returns: renderReturns, pos, payments, reports, finance, audit, users, locations };
+const RENDER = { dashboard, books, stock, transfers: renderTransfers, purchases, returns: renderReturns, pos, payments, bank: bankDeposits, reports, finance, audit, users, locations };
 
 function renderCurrentTab() {
   return RENDER[state.activeTab]().then(() => {
@@ -3582,6 +3584,209 @@ async function payments() {
     </div>`;
 }
 
+async function bankDeposits() {
+  try {
+    state.bankOverview = await api('/api/bank/overview');
+    renderBankDeposits(state.bankOverview);
+  } catch (e) {
+    toast(e.message, 'error');
+    document.getElementById('content').innerHTML = '<div class="card"><p class="error">Could not load bank deposits.</p></div>';
+  }
+}
+
+function bankMoney(value) {
+  return Number(value || 0).toLocaleString('en-IN', {
+    minimumFractionDigits: 2, maximumFractionDigits: 2,
+  });
+}
+
+function renderBankDeposits(data) {
+  const cashRows = data.cash_deposits || [];
+  const upiRows = data.upi_settlements || [];
+  const openingAmount = data.opening_balance == null
+    ? '<span class="hint">Not set</span>'
+    : `&#8377;${bankMoney(data.opening_balance)}`;
+  document.getElementById('content').innerHTML = `
+    <div class="card">
+      <div class="report-card-head">
+        <div>
+          <h2>Bank balance</h2>
+          <p class="hint">Opening balance plus recorded cash deposits and confirmed UPI settlements.</p>
+        </div>
+        <div class="report-actions">
+          <button class="action" onclick="bankOpeningBalanceForm()">${data.opening_balance == null ? 'Set opening balance' : 'Adjust opening balance'}</button>
+          <button class="action" onclick="bankCashDepositForm()">Record cash deposit</button>
+          <button class="primary" onclick="bankUpiSettlementForm()">Record UPI settlement</button>
+        </div>
+      </div>
+      <div class="stats">
+        <div class="stat"><div class="num">${openingAmount}</div><div class="lbl">Opening balance</div></div>
+        <div class="stat"><div class="num">&#8377;${bankMoney(data.cash_deposited)}</div><div class="lbl">Cash deposited</div></div>
+        <div class="stat"><div class="num">&#8377;${bankMoney(data.upi_settled)}</div><div class="lbl">UPI settled</div></div>
+        <div class="stat"><div class="num">&#8377;${bankMoney(data.bank_balance)}</div><div class="lbl">Current bank balance</div></div>
+      </div>
+    </div>
+    <div class="card report-card">
+      <h2>Cash deposited</h2>
+      <p class="hint">Each bank deposit is linked to Payment In receipts, so the same cash cannot be deposited twice.</p>
+      ${cashRows.length ? `<div class="table-scroll"><table class="sortable-table">
+        <tr><th>Bank receipt</th><th>Payment In receipts</th><th>Depositor</th><th>Date / time</th><th>Amount</th><th>Recorded by</th></tr>
+        ${cashRows.map(row => `<tr>
+          <td>${esc(row.bank_receipt_number)}</td><td>${esc(row.source_receipts || '')}</td>
+          <td>${esc(row.deposited_by)}</td><td>${esc(formatAuditTime(row.deposited_at))}</td>
+          <td>&#8377;${bankMoney(row.amount)}</td><td>${esc(row.recorded_by_name)}</td>
+        </tr>`).join('')}
+      </table></div>` : '<p class="hint">No cash deposits recorded.</p>'}
+    </div>
+    <div class="card report-card">
+      <h2>Online UPI deposited</h2>
+      <p class="hint">Record a bank-confirmed UPI settlement. The amount is added to the balance automatically after it is saved.</p>
+      ${upiRows.length ? `<div class="table-scroll"><table class="sortable-table">
+        <tr><th>Bank reference / UTR</th><th>Settlement date / time</th><th>Amount</th><th>Note</th><th>Recorded by</th></tr>
+        ${upiRows.map(row => `<tr>
+          <td>${esc(row.reference)}</td><td>${esc(formatAuditTime(row.settled_at))}</td>
+          <td>&#8377;${bankMoney(row.amount)}</td><td>${esc(row.note || '')}</td>
+          <td>${esc(row.recorded_by_name)}</td>
+        </tr>`).join('')}
+      </table></div>` : '<p class="hint">No UPI settlements recorded.</p>'}
+    </div>`;
+  enhanceTableFilters();
+}
+
+function bankNowIstInput() {
+  return new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 16);
+}
+
+function bankOpeningBalanceForm() {
+  const amount = state.bankOverview?.opening_balance ?? '';
+  openModal(`<h3>${amount === '' ? 'Set opening bank balance' : 'Adjust opening bank balance'}</h3>
+    <p class="hint">This amount is the starting bank balance. Cash deposits and recorded UPI settlements are added to it.</p>
+    <div class="form-row"><label for="bankOpeningAmount">Opening balance (&#8377;)</label>
+      <input id="bankOpeningAmount" type="number" min="0" step="0.01" value="${amount}" required>
+    </div>
+    <button class="primary" onclick="bankSaveOpeningBalance()">Save opening balance</button>`);
+}
+
+async function bankSaveOpeningBalance() {
+  const amount = Number(document.getElementById('bankOpeningAmount')?.value);
+  if (!Number.isFinite(amount) || amount < 0) {
+    toast('Enter a valid opening balance', 'error');
+    return;
+  }
+  try {
+    state.bankOverview = await api('/api/bank/opening-balance', {
+      method: 'POST',
+      body: { amount },
+    });
+    closeModal();
+    toast('Opening bank balance saved', 'success');
+    renderBankDeposits(state.bankOverview);
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+}
+
+async function bankCashDepositForm() {
+  let overview;
+  try { overview = await api('/api/bank/overview'); }
+  catch (e) { toast(e.message, 'error'); return; }
+  state.bankOverview = overview;
+  const receipts = overview.available_payment_in || [];
+  if (!receipts.length) {
+    toast('There are no unbanked Payment In receipts available', 'info');
+    return;
+  }
+  openModal(`<h3>Record cash bank deposit</h3>
+    <p class="hint">Select the Payment In receipts included in this bank deposit. Their full amounts will be added to the bank balance once.</p>
+    <div class="form-grid">
+      <div class="form-row"><label for="bankCashReceipt">Bank deposit receipt number *</label><input id="bankCashReceipt" required></div>
+      <div class="form-row"><label for="bankCashDepositor">Deposited by *</label><input id="bankCashDepositor" required></div>
+      <div class="form-row"><label for="bankCashDate">Deposit date / time (IST) *</label><input id="bankCashDate" type="datetime-local" value="${bankNowIstInput()}" required></div>
+    </div>
+    <h4>Available Payment In receipts</h4>
+    <div class="table-scroll"><table>
+      <tr><th>Select</th><th>Payment In receipt</th><th>Zone</th><th>Handed in by</th><th>Received at</th><th>Amount</th></tr>
+      ${receipts.map(row => `<tr>
+        <td><input type="checkbox" class="bank-payment-in-check" data-id="${row.id}" data-amount="${Number(row.amount)}" onchange="updateBankCashDepositTotal()"></td>
+        <td>${esc(row.receipt_number)}</td><td>${esc(row.zone_name)}</td>
+        <td>${esc(row.submitted_by_name)}</td><td>${esc(formatAuditTime(row.created_at))}</td>
+        <td>&#8377;${bankMoney(row.amount)}</td>
+      </tr>`).join('')}
+    </table></div>
+    <p class="hint">Selected total: <strong id="bankCashSelectedTotal">&#8377;0.00</strong></p>
+    <div class="toolbar"><button class="primary" onclick="bankSaveCashDeposit()">Save cash deposit</button>
+      <button class="action" onclick="closeModal()">Cancel</button></div>`);
+}
+
+function updateBankCashDepositTotal() {
+  const total = [...document.querySelectorAll('.bank-payment-in-check:checked')]
+    .reduce((sum, input) => sum + Number(input.dataset.amount || 0), 0);
+  const output = document.getElementById('bankCashSelectedTotal');
+  if (output) output.innerHTML = '&#8377;' + bankMoney(total);
+}
+
+async function bankSaveCashDeposit() {
+  const paymentInIds = [...document.querySelectorAll('.bank-payment-in-check:checked')]
+    .map(input => Number(input.dataset.id));
+  const bankReceiptNumber = document.getElementById('bankCashReceipt')?.value.trim();
+  const depositedBy = document.getElementById('bankCashDepositor')?.value.trim();
+  const depositedAt = document.getElementById('bankCashDate')?.value;
+  if (!bankReceiptNumber || !depositedBy || !depositedAt || !paymentInIds.length) {
+    toast('Enter the bank receipt, depositor and date/time, then select Payment In receipts', 'error');
+    return;
+  }
+  try {
+    await api('/api/bank/cash-deposits', {
+      method: 'POST',
+      body: {
+        bank_receipt_number: bankReceiptNumber,
+        deposited_by: depositedBy,
+        deposited_at: depositedAt,
+        payment_in_ids: paymentInIds,
+      },
+    });
+    closeModal();
+    toast('Cash bank deposit recorded', 'success');
+    await bankDeposits();
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+}
+
+function bankUpiSettlementForm() {
+  openModal(`<h3>Record UPI bank settlement</h3>
+    <p class="hint">Record the amount after it appears in the bank. Saving a settlement adds it to the bank balance.</p>
+    <div class="form-grid">
+      <div class="form-row"><label for="bankUpiReference">Bank reference / UTR *</label><input id="bankUpiReference" required></div>
+      <div class="form-row"><label for="bankUpiAmount">Settled amount (&#8377;) *</label><input id="bankUpiAmount" type="number" min="0.01" step="0.01" required></div>
+      <div class="form-row"><label for="bankUpiDate">Settlement date / time (IST) *</label><input id="bankUpiDate" type="datetime-local" value="${bankNowIstInput()}" required></div>
+      <div class="form-row"><label for="bankUpiNote">Note</label><input id="bankUpiNote"></div>
+    </div>
+    <button class="primary" onclick="bankSaveUpiSettlement()">Record UPI settlement</button>`);
+}
+
+async function bankSaveUpiSettlement() {
+  const reference = document.getElementById('bankUpiReference')?.value.trim();
+  const amount = Number(document.getElementById('bankUpiAmount')?.value);
+  const settledAt = document.getElementById('bankUpiDate')?.value;
+  const note = document.getElementById('bankUpiNote')?.value.trim() || null;
+  if (!reference || !Number.isFinite(amount) || amount <= 0 || !settledAt) {
+    toast('Enter the UPI bank reference, amount and settlement date/time', 'error');
+    return;
+  }
+  try {
+    await api('/api/bank/upi-settlements', {
+      method: 'POST',
+      body: { reference, amount, settled_at: settledAt, note },
+    });
+    closeModal();
+    toast('UPI settlement recorded and added to the balance', 'success');
+    await bankDeposits();
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+}
+
 async function paymentForm(zoneUserId = null) {
   let users;
   try { users = await api('/api/payments/zone-admins'); }
@@ -4841,6 +5046,9 @@ const AUDIT_ACTION_LABELS = {
   DAMAGED_WRITEOFF: 'Damaged stock written off',
   DAMAGED_DELETE: 'Damaged write-off deleted',
   PAYMENT_IN: 'Cash payment received',
+  BANK_OPENING_BALANCE_SET: 'Opening bank balance updated',
+  BANK_CASH_DEPOSIT: 'Cash deposited to bank',
+  BANK_UPI_SETTLEMENT: 'UPI bank settlement recorded',
 };
 
 const AUDIT_ENTITY_LABELS = {
@@ -4848,6 +5056,9 @@ const AUDIT_ENTITY_LABELS = {
   locations: 'Location', location: 'Location', stock: 'Stock', stock_counts: 'Stock count',
   transfers: 'Transfer', returns: 'Return', damaged: 'Damaged stock',
   cash_submissions: 'Payment in',
+  bank_opening_balance: 'Bank opening balance',
+  bank_cash_deposits: 'Cash bank deposit',
+  bank_upi_settlements: 'UPI bank settlement',
 };
 
 function auditActionLabel(action) {
@@ -4859,6 +5070,8 @@ function auditActionClass(action) {
   if (a === 'LOGIN') return 'auth';
   if (a.startsWith('STOCK')) return 'stock';
   if (a.includes('DELETE')) return 'delete';
+  if (a === 'BANK_OPENING_BALANCE_SET') return 'update';
+  if (a === 'BANK_CASH_DEPOSIT' || a === 'BANK_UPI_SETTLEMENT') return 'create';
   if (a.includes('CREATE') || a.includes('REQUEST') || a.includes('RECEIVE') || a.includes('PROCESS') || a.includes('WRITEOFF') || a.includes('ADJUST') || a === 'PAYMENT_IN') return 'create';
   if (a.includes('UPDATE') || a.includes('APPROVE') || a.includes('DISPATCH') || a.includes('COMPLETE')) return 'update';
   return 'other';

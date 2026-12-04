@@ -210,6 +210,40 @@ CREATE TABLE IF NOT EXISTS cash_submission_items (
     amount NUMERIC NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS bank_opening_balance (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    amount NUMERIC NOT NULL CHECK (amount >= 0),
+    recorded_by INTEGER NOT NULL REFERENCES users(id),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS bank_cash_deposits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bank_receipt_number TEXT NOT NULL UNIQUE,
+    deposited_by TEXT NOT NULL,
+    deposited_at TEXT NOT NULL,
+    amount NUMERIC NOT NULL CHECK (amount > 0),
+    recorded_by INTEGER NOT NULL REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS bank_cash_deposit_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    deposit_id INTEGER NOT NULL REFERENCES bank_cash_deposits(id),
+    cash_submission_id INTEGER NOT NULL UNIQUE REFERENCES cash_submissions(id),
+    amount NUMERIC NOT NULL CHECK (amount > 0)
+);
+
+CREATE TABLE IF NOT EXISTS bank_upi_settlements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    reference TEXT NOT NULL UNIQUE,
+    settled_at TEXT NOT NULL,
+    amount NUMERIC NOT NULL CHECK (amount > 0),
+    note TEXT,
+    recorded_by INTEGER NOT NULL REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS purchases (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     bill_number TEXT,
