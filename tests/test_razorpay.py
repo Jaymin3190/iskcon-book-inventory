@@ -123,6 +123,33 @@ class RazorpayIntegrationTests(unittest.TestCase):
         self.assertEqual(invoice["payment_mode"], "upi")
         self.assertEqual(stock, 4)
 
+    def test_razorpay_retry_returns_the_same_qr_code(self):
+        data = pos.InvoiceIn(
+            customer_name="Test customer",
+            customer_phone="9999999999",
+            payment_mode="razorpay",
+            client_request_id="retry-1",
+            items=[pos.InvoiceItemIn(barcode="1234567890", qty=1)],
+        )
+        with patch.dict(
+            os.environ,
+            {"RAZORPAY_KEY_ID": "test-key", "RAZORPAY_KEY_SECRET": "test-secret"},
+        ), patch.object(
+            pos,
+            "create_qr_code",
+            return_value={
+                "id": "qr_retry",
+                "image_url": "https://rzp.io/i/retry",
+            },
+        ):
+            first = pos.create_invoice(data, db=self.db, user=self.user)
+        second = pos.create_invoice(data, db=self.db, user=self.user)
+        self.assertFalse(first["duplicate"])
+        self.assertTrue(second["duplicate"])
+        self.assertEqual(second["invoice_id"], first["invoice_id"])
+        self.assertEqual(second["razorpay_qr_code_id"], "qr_retry")
+        self.assertEqual(second["razorpay_qr_image_url"], "https://rzp.io/i/retry")
+
     def test_distributor_bill_can_use_razorpay_and_stays_pending_until_confirmed(self):
         admin = self.db.execute("SELECT * FROM users WHERE id = 3").fetchone()
         data = pos.InvoiceIn(

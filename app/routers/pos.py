@@ -118,6 +118,8 @@ def invoice_creation_result(db, inv, duplicate=False):
         "payment_mode": "razorpay" if inv["razorpay_qr_code_id"] else inv["payment_mode"],
         "distributor_id": inv["distributor_id"],
         "share_token": inv["share_token"],
+        "razorpay_qr_code_id": inv["razorpay_qr_code_id"],
+        "razorpay_qr_image_url": inv["razorpay_qr_image_url"],
         "latitude": inv["latitude"],
         "longitude": inv["longitude"],
         "area_name": inv["area_name"],

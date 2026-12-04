@@ -499,6 +499,7 @@ function closeModal() {
   stopCam();
   stopPaymentPolling();
   document.getElementById('modalBackdrop').hidden = true;
+  scheduleRazorpayAuto();
 }
 document.getElementById('modalBackdrop').addEventListener('click', e => { if (e.target.id === 'modalBackdrop') closeModal(); });
 
@@ -1706,6 +1707,7 @@ async function pos() {
   // A zone leader can also distribute books and hold the bill in their name.
   state.posDistributors = users.filter(user => (user.role === 'distributor' || user.role === 'zone_admin') && user.is_active);
   state.cart = [];
+  state.razorpayAutoTried = null;
   const isZoneMapped = state.user.role !== 'super_admin' && state.user.zone_id != null;
   const defaultWarehouse = locs.find(l => l.type === 'warehouse' && l.parent_id == null);
   const defLoc = isZoneMapped
@@ -1735,8 +1737,8 @@ async function pos() {
       </table>
       <div id="cartEmpty" style="color:#8a6d3b;font-size:13px;margin-top:8px">Cart is empty. Scan a book to begin.</div>
       <div class="form-grid" style="margin-top:14px">
-        <div class="form-row"><label>Customer name *</label><input id="custName" required></div>
-        <div class="form-row"><label>Phone *</label><input id="custPhone" type="tel" required></div>
+        <div class="form-row"><label>Customer name *</label><input id="custName" required onchange="scheduleRazorpayAuto()"></div>
+        <div class="form-row"><label>Phone *</label><input id="custPhone" type="tel" required onchange="scheduleRazorpayAuto()"></div>
         <div class="form-row"><label id="payModeLabel">Payment mode</label>
           <select id="payMode" onchange="syncBillingPayer()">
             <option value="cash">Cash</option>
@@ -1755,7 +1757,9 @@ async function pos() {
         <img src="/upi-qr.jpeg" alt="ISKCON Jamnagar Books and Gifts UPI payment QR code">
       </div>
       <div id="razorpayInfo" class="upi-qr-panel" hidden>
-        <p>A one-time, fixed-amount Razorpay QR code will be generated after you save the invoice. The invoice stays pending until payment is confirmed.</p>
+        <p>The invoice is saved automatically when Razorpay is selected, and a one-time, fixed-amount QR code is shown straight away. The invoice stays pending until payment is confirmed.</p>
+        <p id="razorpayAutoHint" class="hint"></p>
+        <button id="razorpayShowPending" class="action" type="button" hidden onclick="reopenPendingPayment()">Show pending QR</button>
       </div>
       <div style="margin-top:14px;display:flex;justify-content:space-between;align-items:center">
         <div><strong>Total:</strong> <span id="cartTotal">&#8377;0.00</span></div>
@@ -1802,6 +1806,99 @@ function syncBillingPayer() {
   const collectedInput = document.getElementById('payAmountReceived');
   if (collectedInput && !collectPayer) collectedInput.value = '';
   toggleUpiQr();
+  scheduleRazorpayAuto();
+}
+
+let razorpayAutoTimer = null;
+
+// The Razorpay QR can only be created once the bill is complete, because the
+// invoice and its stock reservation are created together with the QR. So wait
+// for a cart and customer details, then save the bill automatically instead of
+// making the cashier press Save / Share.
+function razorpayAutoMissing() {
+  if (!state.cart.length) return 'Add at least one book to the cart';
+  const name = (document.getElementById('custName')?.value || '').trim();
+  if (!name) return 'Enter the customer name';
+  const phone = (document.getElementById('custPhone')?.value || '').replace(/\D/g, '');
+  if (phone.length < 10) return 'Enter the customer phone number';
+  return '';
+}
+
+// The pending bill is identified by what the cashier has entered. Remembering
+// the last attempt stops a rejected save from firing again on every keystroke.
+function razorpayAutoSignature() {
+  return JSON.stringify({
+    cart: state.cart.map(item => [item.barcode, item.qty]),
+    name: (document.getElementById('custName')?.value || '').trim(),
+    phone: (document.getElementById('custPhone')?.value || '').replace(/\D/g, ''),
+    discount: document.getElementById('discount')?.value || '',
+    location: document.getElementById('billLoc')?.value || '',
+    distributor: document.getElementById('posDistributor')?.value || '',
+    received: document.getElementById('payAmountReceived')?.value || '',
+  });
+}
+
+function updateRazorpayAutoHint() {
+  const hint = document.getElementById('razorpayAutoHint');
+  if (!hint) return;
+  const reopen = document.getElementById('razorpayShowPending');
+  const mode = document.getElementById('payMode')?.value;
+  if (mode !== 'razorpay') {
+    hint.textContent = '';
+    if (reopen) reopen.hidden = true;
+    return;
+  }
+  const pending = state.pendingPayment && !state.pendingPayment.paymentRef
+    ? state.pendingPayment
+    : null;
+  if (reopen) reopen.hidden = !(pending && pending.razorpayQrImageUrl);
+  if (pending) {
+    hint.textContent = `A Razorpay QR for ${pending.invoiceNumber} is still pending. Show it again for the customer, or close that payment screen when they are done.`;
+    return;
+  }
+  const missing = razorpayAutoMissing();
+  if (missing) {
+    hint.textContent = `${missing}. The QR is generated automatically when the bill is ready.`;
+    return;
+  }
+  hint.textContent = state.razorpayAutoTried === razorpayAutoSignature()
+    ? 'The QR was not generated automatically. Fix the message above, or press Save / Share.'
+    : 'Generating the Razorpay QR…';
+}
+
+function scheduleRazorpayAuto(delay = 250) {
+  if (razorpayAutoTimer) clearTimeout(razorpayAutoTimer);
+  razorpayAutoTimer = setTimeout(maybeAutoGenerateRazorpay, delay);
+}
+
+async function maybeAutoGenerateRazorpay() {
+  razorpayAutoTimer = null;
+  if (document.getElementById('payMode')?.value !== 'razorpay') return;
+  const backdrop = document.getElementById('modalBackdrop');
+  if (backdrop && !backdrop.hidden) return;
+  updateRazorpayAutoHint();
+  if (state.pendingPayment || submitLocks.has('checkout')) return;
+  if (razorpayAutoMissing()) return;
+  const signature = razorpayAutoSignature();
+  if (state.razorpayAutoTried === signature) return;
+  state.razorpayAutoTried = signature;
+  await checkout();
+  if (!state.pendingPayment) updateRazorpayAutoHint();
+}
+
+function reopenPendingPayment() {
+  const pending = state.pendingPayment;
+  if (!pending || pending.paymentRef) return;
+  if (!pending.razorpayQrImageUrl) {
+    toast('Open this invoice from Invoice history to see its QR code.', 'info');
+    return;
+  }
+  showPendingPayment({
+    invoice_id: pending.invoiceId,
+    invoice_number: pending.invoiceNumber,
+    total: pending.total,
+    razorpay_qr_image_url: pending.razorpayQrImageUrl,
+  });
 }
 
 function renderPosDistributorOptions() {
@@ -1932,7 +2029,7 @@ function renderCart() {
   if (hint) {
     const mode = document.getElementById('payMode')?.value;
     if (mode === 'razorpay') {
-      hint.textContent = 'Razorpay collects the full amount through the QR code.';
+      hint.textContent = 'Razorpay collects the full amount through the QR code. The bill saves automatically when the QR is generated.';
     } else if (!billingIsDistributorBill()) {
       hint.textContent = 'The customer pays the full amount at billing.';
     } else if (mode === 'upi' || mode === 'card') {
@@ -1954,6 +2051,7 @@ function renderCart() {
       }
     }
   }
+  scheduleRazorpayAuto();
 }
 
 function whatsappPhoneNumber(value) {
@@ -2541,6 +2639,15 @@ async function checkoutOnce() {
     shareToken: res.share_token,
   };
   const billLocationWarning = locationWarning || res.location_warning;
+  if (payMode === 'razorpay' && res.status === 'paid') {
+    showSavedInvoice(res, 'Razorpay payment already confirmed');
+    toast(`Invoice ${res.invoice_number} was already paid through Razorpay`, 'success');
+    return;
+  }
+  if (payMode === 'razorpay' && res.status === 'failed') {
+    toast('This Razorpay QR was closed without payment. Create a new bill to retry.', 'error');
+    return;
+  }
   if (payMode === 'razorpay') {
     state.pendingPayment = {
       invoiceId: res.invoice_id,
@@ -2549,6 +2656,7 @@ async function checkoutOnce() {
       customerPhone: custPhone,
       total: Number(res.total),
       items: purchasedItems,
+      razorpayQrImageUrl: res.razorpay_qr_image_url,
     };
     showPendingPayment(res);
     toast(billLocationWarning
@@ -2823,7 +2931,9 @@ async function checkInvoicePayment(invoiceId, options = {}) {
         total: Number(invoice.total),
         items: invoice.items.map(i => ({ title: i.title, qty: i.qty })),
       };
-      state.pendingPayment = { ...confirmed, paymentRef: invoice.razorpay_payment_id };
+      state.pendingPayment = null;
+      state.razorpayAutoTried = null;
+      updateRazorpayAutoHint();
       state.lastInvoice = {
         invoiceId: id,
         invoiceNumber: confirmed.invoiceNumber,
@@ -2848,6 +2958,8 @@ async function checkInvoicePayment(invoiceId, options = {}) {
           <button class="action" onclick="closeModal(); refreshCurrent()">Done</button>`);
       }
       if (state.pendingPayment?.invoiceId === id) state.pendingPayment = null;
+      state.razorpayAutoTried = null;
+      updateRazorpayAutoHint();
       toast('Payment QR expired; stock restored', 'error');
     } else if (invoice.status === 'pending') {
       if (!silent) {
