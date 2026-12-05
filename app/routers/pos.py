@@ -1252,8 +1252,35 @@ def delete_invoice(invoice_id: int, db=Depends(get_db), user=Depends(require_rol
             "This invoice is included in a cash handover to the temple, so it cannot be deleted.",
         )
     if inv["status"] == "pending":
-        raise HTTPException(409, "This invoice has a pending Razorpay payment and cannot be deleted")
-    stock_restored = inv["status"] in INVOICE_SETTLED_STATUSES
+        if user["role"] != "super_admin":
+            raise HTTPException(403, "Only a super admin can delete an awaiting Razorpay bill")
+        if inv["razorpay_qr_code_id"]:
+            try:
+                close_qr_code(inv["razorpay_qr_code_id"])
+            except RazorpayError as error:
+                raise HTTPException(
+                    409,
+                    "Razorpay could not close this QR; the payment may already be received. "
+                    "Check the payment status before deleting.",
+                ) from error
+            # The qr_code.closed webhook can settle the bill before we delete it.
+            inv = db.execute(
+                "SELECT * FROM invoices WHERE id = ?", (invoice_id,)
+            ).fetchone()
+            if inv["status"] == "paid":
+                raise HTTPException(
+                    409,
+                    "This bill was paid through Razorpay and can no longer be cancelled.",
+                )
+            if inv["status"] != "pending":
+                # The webhook already marked it failed and returned the stock.
+                stock_restored = False
+            else:
+                stock_restored = True
+        else:
+            stock_restored = True
+    else:
+        stock_restored = inv["status"] in INVOICE_SETTLED_STATUSES
     items = db.execute(
         "SELECT * FROM invoice_items WHERE invoice_id = ?",
         (invoice_id,),

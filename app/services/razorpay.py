@@ -7,6 +7,7 @@ import urllib.request
 
 
 API_BASE = "https://api.razorpay.com/v1"
+QR_VALIDITY_SECONDS = 300
 
 
 class RazorpayError(Exception):
@@ -36,7 +37,7 @@ def create_qr_code(invoice_number, amount):
         "fixed_amount": True,
         "payment_amount": int(round(float(amount) * 100)),
         "description": f"Payment for invoice {invoice_number}",
-        "close_by": int(time.time()) + 3600,
+        "close_by": int(time.time()) + QR_VALIDITY_SECONDS,
         "notes": {"invoice_number": invoice_number},
     }
     request = urllib.request.Request(

@@ -485,6 +485,69 @@ class RazorpayIntegrationTests(unittest.TestCase):
         self.assertEqual(raised.exception.status_code, 409)
         close.assert_not_called()
 
+    def test_super_admin_can_delete_pending_qr_bill_and_restores_stock(self):
+        result = self.create_pending_invoice()
+        admin = self.db.execute("SELECT * FROM users WHERE id = 3").fetchone()
+        with patch.object(pos, "close_qr_code") as close:
+            deleted = pos.delete_invoice(result["invoice_id"], db=self.db, user=admin)
+        invoice = self.db.execute(
+            "SELECT 1 FROM invoices WHERE id = ?", (result["invoice_id"],)
+        ).fetchone()
+        items = self.db.execute(
+            "SELECT 1 FROM invoice_items WHERE invoice_id = ?", (result["invoice_id"],)
+        ).fetchone()
+        stock = self.db.execute(
+            "SELECT qty FROM stock WHERE book_id = 1 AND location_id = 2"
+        ).fetchone()["qty"]
+        self.assertEqual(
+            deleted,
+            {"ok": True, "restocked_lines": 1, "stock_restored": True},
+        )
+        close.assert_called_once_with("qr_test123")
+        self.assertIsNone(invoice)
+        self.assertIsNone(items)
+        self.assertEqual(stock, 5)
+
+    def test_zone_admin_cannot_delete_pending_qr_bill(self):
+        self.db.execute(
+            """INSERT INTO users (id, username, password_hash, name, role, zone_id)
+               VALUES (4, 'zoneadmin', 'not-used', 'Zone Admin', 'zone_admin', 2)"""
+        )
+        self.db.commit()
+        zone_admin = self.db.execute("SELECT * FROM users WHERE id = 4").fetchone()
+        result = self.create_pending_invoice()
+        with patch.object(pos, "close_qr_code") as close:
+            with self.assertRaises(HTTPException) as raised:
+                pos.delete_invoice(result["invoice_id"], db=self.db, user=zone_admin)
+        invoice = self.db.execute(
+            "SELECT status FROM invoices WHERE id = ?", (result["invoice_id"],)
+        ).fetchone()
+        stock = self.db.execute(
+            "SELECT qty FROM stock WHERE book_id = 1 AND location_id = 2"
+        ).fetchone()["qty"]
+        self.assertEqual(raised.exception.status_code, 403)
+        close.assert_not_called()
+        self.assertEqual(invoice["status"], "pending")
+        self.assertEqual(stock, 4)
+
+    def test_delete_pending_qr_is_refused_when_razorpay_cannot_close(self):
+        result = self.create_pending_invoice()
+        admin = self.db.execute("SELECT * FROM users WHERE id = 3").fetchone()
+        with patch.object(
+            pos, "close_qr_code", side_effect=RazorpayError("already paid")
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                pos.delete_invoice(result["invoice_id"], db=self.db, user=admin)
+        invoice = self.db.execute(
+            "SELECT status FROM invoices WHERE id = ?", (result["invoice_id"],)
+        ).fetchone()
+        stock = self.db.execute(
+            "SELECT qty FROM stock WHERE book_id = 1 AND location_id = 2"
+        ).fetchone()["qty"]
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertEqual(invoice["status"], "pending")
+        self.assertEqual(stock, 4)
+
     def test_credited_webhook_confirms_only_matching_payment_and_is_idempotent(self):
         invoice = self.create_pending_invoice()
         event = {
@@ -639,7 +702,7 @@ class RazorpayIntegrationTests(unittest.TestCase):
         self.assertEqual(payload["usage"], "single_use")
         self.assertTrue(payload["fixed_amount"])
         self.assertEqual(payload["payment_amount"], 15025)
-        self.assertEqual(payload["close_by"], 4600)
+        self.assertEqual(payload["close_by"], 1300)
 
 
 if __name__ == "__main__":

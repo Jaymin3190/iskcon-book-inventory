@@ -3074,7 +3074,7 @@ async function invoiceList() {
         <td>${esc(i.invoice_number)}</td><td>${esc(formatAuditTime(i.created_at))}</td><td>${esc(i.cashier_name || '—')}</td><td>${esc(i.location_name)}</td>
         <td>${esc(i.area_name || '—')}</td>
         <td>${esc(i.customer_name || '')}</td><td>${esc(i.razorpay_qr_code_id ? 'RAZORPAY' : i.payment_mode.toUpperCase())}</td><td><span class="badge ${esc(i.status)}">${esc(invoiceStatusLabel(i))}</span></td><td>&#8377;${Number(i.total).toFixed(2)}</td><td>&#8377;${Number(i.amount_paid || 0).toFixed(2)}</td><td>${Number(i.balance_due || 0) > 0 ? `<strong>&#8377;${Number(i.balance_due).toFixed(2)}</strong>` : '&#8377;0.00'}</td>
-        <td>${['paid', 'partial', 'unpaid'].includes(i.status) ? `<button class="action" onclick="downloadInvoicePdf(${i.id})">PDF</button>` : ''}${canEditInvoice(i) ? `<button class="action" onclick="invoiceEdit(${i.id})">Edit</button>` : ''}${canReceiveInvoicePayment(i) ? `<button class="action" onclick="invoiceReceivePayment(${i.id})">Receive payment</button>` : ''}${i.status === 'pending' ? `<button class="action" onclick="checkInvoicePayment(${i.id})">Check payment</button>` : ''}${i.status !== 'pending' && (canDeleteAny || (state.user.role !== 'distributor' && i.cashier_id === state.user.id)) ? `<button class="danger" onclick="event.stopPropagation(); invoiceDelete(${i.id})">Delete</button>` : ''}</td>
+        <td>${['paid', 'partial', 'unpaid'].includes(i.status) ? `<button class="action" onclick="downloadInvoicePdf(${i.id})">PDF</button>` : ''}${canEditInvoice(i) ? `<button class="action" onclick="invoiceEdit(${i.id})">Edit</button>` : ''}${canReceiveInvoicePayment(i) ? `<button class="action" onclick="invoiceReceivePayment(${i.id})">Receive payment</button>` : ''}${i.status === 'pending' ? `<button class="action" onclick="checkInvoicePayment(${i.id})">Check payment</button>` : ''}${(i.status !== 'pending' || hasRole('super_admin')) && (canDeleteAny || (state.user.role !== 'distributor' && i.cashier_id === state.user.id)) ? `<button class="danger" onclick="event.stopPropagation(); invoiceDelete(${i.id})">Delete</button>` : ''}</td>
       </tr>`).join('') || '<tr><td colspan="12" class="hint">No invoices yet.</td></tr>'}
     </table></div>`);
 }
@@ -3135,6 +3135,7 @@ async function invoiceDetail(invoiceId) {
       ${canEditInvoice(inv) ? `<button class="action" onclick="invoiceEdit(${inv.id})">Edit</button>` : ''}
       ${canReceiveInvoicePayment(inv) ? `<button class="primary" onclick="invoiceReceivePayment(${inv.id})">Receive payment</button>` : ''}
       ${inv.status === 'pending' ? `<button class="action" onclick="checkInvoicePayment(${inv.id})">Check payment</button>` : ''}
+      ${hasRole('super_admin') && inv.status === 'pending' ? `<button class="danger" onclick="invoiceDelete(${inv.id})">Delete bill</button>` : ''}
       <button class="action" onclick="invoiceList()">Back</button>
     </div>`);
 }
@@ -3637,13 +3638,18 @@ async function invoiceEditSave() {
 }
 
 async function invoiceDelete(invoiceId, view, ...args) {
-  if (!confirm(`Delete invoice #${invoiceId}? Stock from a paid invoice will be returned; expired QR stock was already restored.`)) return;
+  if (!confirm(`Delete invoice #${invoiceId}? Any stock held by the bill will be returned. A pending Razorpay QR will be closed first.`)) return;
   let result;
   try {
     result = await api('/api/pos/invoices/' + invoiceId, { method: 'DELETE' });
   } catch (e) {
     toast(e.message, 'error');
     return;
+  }
+  if (state.pendingPayment?.invoiceId === invoiceId) {
+    state.pendingPayment = null;
+    state.razorpayAutoTried = null;
+    updateRazorpayAutoHint();
   }
   toast(result.stock_restored ? 'Invoice deleted and stock restored' : 'Invoice deleted; stock was already restored', 'success');
   try {
