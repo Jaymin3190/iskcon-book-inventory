@@ -509,6 +509,38 @@ function toast(msg, type = '') {
   setTimeout(() => t.hidden = true, 3200);
 }
 
+let busyTimer = null;
+let busySeconds = 0;
+
+// Freeze the screen while a slow action runs so the cashier does not tap the
+// form twice. The elapsed counter shows that work is still in progress.
+function showBusy(title, message) {
+  const overlay = document.getElementById('busyOverlay');
+  if (!overlay) return;
+  const titleEl = document.getElementById('busyTitle');
+  const messageEl = document.getElementById('busyMessage');
+  const elapsedEl = document.getElementById('busyElapsed');
+  if (titleEl) titleEl.textContent = title;
+  if (messageEl) messageEl.textContent = message;
+  if (elapsedEl) elapsedEl.textContent = 'Working… 0s';
+  busySeconds = 0;
+  if (busyTimer) clearInterval(busyTimer);
+  busyTimer = setInterval(() => {
+    busySeconds += 1;
+    if (elapsedEl) elapsedEl.textContent = `Working… ${busySeconds}s`;
+  }, 1000);
+  overlay.hidden = false;
+}
+
+function hideBusy() {
+  if (busyTimer) {
+    clearInterval(busyTimer);
+    busyTimer = null;
+  }
+  const overlay = document.getElementById('busyOverlay');
+  if (overlay) overlay.hidden = true;
+}
+
 const scanDb = new Map();
 let scanCameraHandler = null;
 
@@ -2582,9 +2614,17 @@ async function captureBillLocation() {
 
 async function checkout() {
   if (!beginSubmit('checkout', 'checkoutButton', 'Saving bill…')) return;
+  const razorpay = document.getElementById('payMode')?.value === 'razorpay';
+  if (razorpay) {
+    showBusy(
+      'Generating Razorpay QR…',
+      'Saving the bill and creating the QR code. This can take a few seconds.',
+    );
+  }
   try {
     await checkoutOnce();
   } finally {
+    if (razorpay) hideBusy();
     endSubmit('checkout', 'checkoutButton');
   }
 }
