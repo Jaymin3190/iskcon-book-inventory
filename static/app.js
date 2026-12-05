@@ -1789,7 +1789,6 @@ async function pos() {
         <img src="/upi-qr.jpeg" alt="ISKCON Jamnagar Books and Gifts UPI payment QR code">
       </div>
       <div id="razorpayInfo" class="upi-qr-panel" hidden>
-        <p>The invoice is saved automatically when Razorpay is selected, and a one-time, fixed-amount QR code is shown straight away. The invoice stays pending until payment is confirmed.</p>
         <p id="razorpayAutoHint" class="hint"></p>
         <button id="razorpayShowPending" class="action" type="button" hidden onclick="reopenPendingPayment()">Show pending QR</button>
       </div>
@@ -1797,7 +1796,6 @@ async function pos() {
         <div><strong>Total:</strong> <span id="cartTotal">&#8377;0.00</span></div>
         <button id="checkoutButton" class="primary" onclick="checkout()">Save / Share</button>
       </div>
-      <p class="hint">When you allow location, the coordinates are sent to OpenStreetMap to look up the neighborhood and city. The invoice will still be saved if location or area lookup is unavailable.</p>
     </div>`;
   renderPosDistributorOptions();
   renderCart();
