@@ -2,6 +2,7 @@ import secrets
 import sqlite3
 
 from .config import DB_PATH
+from .services.profile import PROFILES, PROFILE_TABLES
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS locations (
@@ -54,7 +55,8 @@ CREATE TABLE IF NOT EXISTS stock_movements (
     ref_id INTEGER,
     user_id INTEGER REFERENCES users(id),
     note TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    profile TEXT NOT NULL DEFAULT 'marathon'
 );
 
 CREATE TABLE IF NOT EXISTS transfers (
@@ -71,7 +73,8 @@ CREATE TABLE IF NOT EXISTS transfers (
     requested_at TEXT NOT NULL DEFAULT (datetime('now')),
     approved_at TEXT,
     dispatched_at TEXT,
-    received_at TEXT
+    received_at TEXT,
+    profile TEXT NOT NULL DEFAULT 'marathon'
 );
 
 CREATE TABLE IF NOT EXISTS transfer_items (
@@ -91,7 +94,8 @@ CREATE TABLE IF NOT EXISTS returns (
     created_by INTEGER REFERENCES users(id),
     processed_by INTEGER REFERENCES users(id),
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    processed_at TEXT
+    processed_at TEXT,
+    profile TEXT NOT NULL DEFAULT 'marathon'
 );
 
 CREATE TABLE IF NOT EXISTS return_items (
@@ -109,7 +113,8 @@ CREATE TABLE IF NOT EXISTS damaged (
     reason_code TEXT NOT NULL,
     note TEXT,
     created_by INTEGER REFERENCES users(id),
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    profile TEXT NOT NULL DEFAULT 'marathon'
 );
 
 CREATE TABLE IF NOT EXISTS stock_counts (
@@ -118,7 +123,8 @@ CREATE TABLE IF NOT EXISTS stock_counts (
     status TEXT NOT NULL DEFAULT 'open',
     counted_by INTEGER REFERENCES users(id),
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    completed_at TEXT
+    completed_at TEXT,
+    profile TEXT NOT NULL DEFAULT 'marathon'
 );
 
 CREATE TABLE IF NOT EXISTS stock_count_items (
@@ -154,7 +160,8 @@ CREATE TABLE IF NOT EXISTS invoices (
     cashier_id INTEGER REFERENCES users(id),
     distributor_id INTEGER REFERENCES users(id),
     client_request_id TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    profile TEXT NOT NULL DEFAULT 'marathon'
 );
 
 CREATE TABLE IF NOT EXISTS invoice_items (
@@ -187,7 +194,8 @@ CREATE TABLE IF NOT EXISTS cash_submissions (
     invoice_count INTEGER NOT NULL DEFAULT 0,
     note TEXT,
     status TEXT NOT NULL DEFAULT 'confirmed',
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    profile TEXT NOT NULL DEFAULT 'marathon'
 );
 
 CREATE TABLE IF NOT EXISTS invoice_payments (
@@ -199,7 +207,8 @@ CREATE TABLE IF NOT EXISTS invoice_payments (
     received_by INTEGER REFERENCES users(id),
     received_at TEXT NOT NULL DEFAULT (datetime('now')),
     cash_submission_id INTEGER REFERENCES cash_submissions(id),
-    note TEXT
+    note TEXT,
+    profile TEXT NOT NULL DEFAULT 'marathon'
 );
 
 CREATE TABLE IF NOT EXISTS cash_submission_items (
@@ -224,7 +233,8 @@ CREATE TABLE IF NOT EXISTS bank_cash_deposits (
     deposited_at TEXT NOT NULL,
     amount NUMERIC NOT NULL CHECK (amount > 0),
     recorded_by INTEGER NOT NULL REFERENCES users(id),
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    profile TEXT NOT NULL DEFAULT 'marathon'
 );
 
 CREATE TABLE IF NOT EXISTS bank_cash_deposit_items (
@@ -241,7 +251,8 @@ CREATE TABLE IF NOT EXISTS bank_upi_settlements (
     amount NUMERIC NOT NULL CHECK (amount > 0),
     note TEXT,
     recorded_by INTEGER NOT NULL REFERENCES users(id),
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    profile TEXT NOT NULL DEFAULT 'marathon'
 );
 
 CREATE TABLE IF NOT EXISTS purchases (
@@ -259,7 +270,8 @@ CREATE TABLE IF NOT EXISTS purchases (
     note TEXT,
     created_by INTEGER REFERENCES users(id),
     client_request_id TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    profile TEXT NOT NULL DEFAULT 'marathon'
 );
 
 CREATE TABLE IF NOT EXISTS purchase_items (
@@ -282,7 +294,8 @@ CREATE TABLE IF NOT EXISTS expenses (
     note TEXT,
     created_by INTEGER REFERENCES users(id),
     client_request_id TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    profile TEXT NOT NULL DEFAULT 'marathon'
 );
 
 CREATE TABLE IF NOT EXISTS audit_logs (
@@ -568,6 +581,63 @@ def _migrate_transfer_numbers(conn):
             )
 
 
+def _create_profile_trigger(conn, table):
+    """Stamp each new row with the profile that was active when it was created.
+
+    Payments follow their invoice instead of the active profile, so settling an
+    older bill never moves its money into the profile that happens to be
+    switched on at webhook time.
+    """
+    if table == "invoice_payments":
+        source = "(SELECT i.profile FROM invoices i WHERE i.id = NEW.invoice_id)"
+    else:
+        source = "NULL"
+    allowed = ", ".join(f"'{key}'" for key in PROFILES)
+    conn.execute(
+        f"""CREATE TRIGGER IF NOT EXISTS trg_{table}_profile
+            AFTER INSERT ON {table}
+            FOR EACH ROW
+            BEGIN
+                UPDATE {table}
+                   SET profile = COALESCE(
+                       {source},
+                       (SELECT CASE WHEN value IN ({allowed}) THEN value END
+                          FROM app_settings WHERE key = 'active_profile'),
+                       'marathon')
+                 WHERE id = NEW.id;
+            END"""
+    )
+
+
+def _migrate_profile_scoping(conn):
+    """Prepare the data model for a second app profile.
+
+    Master data stays shared. Transactional tables get a ``profile`` column so a
+    later release can show each profile its own bills, transfers, purchases,
+    expenses and reports. Every existing row belongs to the Marathon profile;
+    new rows are stamped automatically with the active profile by triggers.
+    """
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS app_settings (
+               key TEXT PRIMARY KEY,
+               value TEXT NOT NULL,
+               updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+           )"""
+    )
+    for table in PROFILE_TABLES:
+        columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if not columns:
+            continue
+        if "profile" not in columns:
+            conn.execute(
+                f"ALTER TABLE {table} ADD COLUMN profile TEXT NOT NULL DEFAULT 'marathon'"
+            )
+        conn.execute(
+            f"CREATE INDEX IF NOT EXISTS idx_{table}_profile ON {table}(profile)"
+        )
+        _create_profile_trigger(conn, table)
+
+
 def init_db():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
@@ -577,6 +647,7 @@ def init_db():
         """INSERT OR IGNORE INTO app_settings (key, value)
            VALUES ('active_profile', 'marathon')"""
     )
+    _migrate_profile_scoping(conn)
     _migrate_users_zone_only(conn)
     _migrate_razorpay(conn)
     _migrate_invoice_share_tokens(conn)
