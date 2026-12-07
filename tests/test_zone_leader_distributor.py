@@ -88,32 +88,33 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
         self.assertEqual(rows[assigned["invoice_number"]]["distributor_id"], 2)
         self.assertEqual(rows[own["invoice_number"]]["cashier_id"], 2)
         self.assertEqual(rows[own["invoice_number"]]["distributor_id"], 2)
-        # An ordinary walk-in bill is not a leader payable.
+        # A walk-in bill rung by the leader keeps no distributor_id, but it is
+        # still the leader's own sale when tracking their distributor amounts.
         self.assertIsNone(rows[walk_in["invoice_number"]]["distributor_id"])
         self.assertEqual(rows[walk_in["invoice_number"]]["status"], "paid")
 
-        # Only the two explicitly credited bills count for the leader.
+        # The two credited bills plus the walk-in bill the leader rang himself.
         distributors = {
             row["id"]: row for row in distributors_report(db=self.db, user=self.super_admin)
         }
         self.assertIn(2, distributors)
-        self.assertEqual(distributors[2]["books_sold"], 2)
-        self.assertEqual(distributors[2]["revenue"], 200)
-        self.assertEqual(distributors[2]["pending_to_temple"], 40)
+        self.assertEqual(distributors[2]["books_sold"], 3)
+        self.assertEqual(distributors[2]["revenue"], 300)
+        self.assertEqual(distributors[2]["pending_to_temple"], 140)
 
         details = distributor_details(2, db=self.db, user=self.super_admin)
-        self.assertEqual(details["summary"]["invoice_count"], 2)
-        self.assertEqual(details["summary"]["books_sold"], 2)
-        self.assertEqual(details["summary"]["pending_to_temple"], 40)
+        self.assertEqual(details["summary"]["invoice_count"], 3)
+        self.assertEqual(details["summary"]["books_sold"], 3)
+        self.assertEqual(details["summary"]["pending_to_temple"], 140)
         detail_numbers = {invoice["invoice_number"] for invoice in details["invoices"]}
         self.assertEqual(
-            detail_numbers, {assigned["invoice_number"], own["invoice_number"]}
+            detail_numbers,
+            {assigned["invoice_number"], own["invoice_number"], walk_in["invoice_number"]},
         )
-        self.assertNotIn(walk_in["invoice_number"], detail_numbers)
 
         sales = distributor_sales_report(db=self.db, user=self.super_admin)
         self.assertEqual({sale["distributor_name"] for sale in sales}, {"Leader A"})
-        self.assertEqual(len(sales), 2)
+        self.assertEqual(len(sales), 3)
 
         zones = {zone["id"]: zone for zone in zone_overview(db=self.db, user=self.super_admin)}
         # Zone A counts its distributor and the leader who now distributes.
@@ -149,6 +150,17 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
         self.assertEqual(details["summary"]["revenue"], 0)
         self.assertEqual(details["invoices"], [])
         self.assertEqual(details["books"], [])
+
+    def test_zone_leader_own_bills_show_without_explicit_attribution(self):
+        own = self.bill(self.zone_leader)
+
+        details = distributor_details(2, db=self.db, user=self.super_admin)
+        self.assertEqual(
+            [invoice["invoice_number"] for invoice in details["invoices"]],
+            [own["invoice_number"]],
+        )
+        self.assertEqual(details["summary"]["invoice_count"], 1)
+        self.assertEqual(details["summary"]["revenue"], 100)
 
     def test_inactive_zone_leader_without_bills_is_not_listed(self):
         self.db.execute("UPDATE users SET is_active = 0 WHERE id = 4")

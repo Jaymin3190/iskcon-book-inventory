@@ -946,7 +946,7 @@ async function zoneDetails(zoneId) {
     <p class="hint">Received and sold totals are all-time; left is current stock across this zone and its child locations.</p>
     ${renderZoneBookBreakdown(zoneBooks)}
     <h4>Distributors / zone leaders</h4>
-    <p class="hint">A zone leader is listed even before their first bill, tagged &ldquo;zone leader&rdquo;. Credit a sale to them in POS Billing to track their amounts here.</p>
+    <p class="hint">A zone leader is listed even before their first bill. Bills they ring themselves, plus sales credited to them in POS Billing, are tracked here.</p>
     <table>
       <tr><th>Distributor</th><th>Bills</th><th>Books sold</th><th>Cash</th><th>UPI</th><th>Razorpay</th><th>Credit</th><th>Revenue</th><th>Collected</th><th>Outstanding</th><th>Pending to temple</th><th>Last sale</th><th></th></tr>
       ${distributors.map(d => `<tr class="zone-row" onclick="distributorDetails(${d.id}, ${zoneId})">
