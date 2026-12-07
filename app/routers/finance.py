@@ -17,6 +17,7 @@ from ..auth import require_roles
 from ..database import get_db
 from ..services.audit import log_audit
 from ..services.ledger import check_available, move_stock
+from ..services.profile import get_active_profile
 from ..services.scope import finance_location_ids
 
 router = APIRouter(prefix="/api/finance", tags=["finance"])
@@ -217,7 +218,10 @@ def create_purchase(
             raise HTTPException(400, "Quantities must be positive")
         if item.unit_cost < 0:
             raise HTTPException(400, "Unit cost cannot be negative")
-        book = db.execute("SELECT * FROM books WHERE id = ?", (item.book_id,)).fetchone()
+        book = db.execute(
+            "SELECT * FROM books WHERE id = ? AND profile = ?",
+            (item.book_id, get_active_profile(db)),
+        ).fetchone()
         if not book:
             raise HTTPException(400, f"Unknown book: {item.book_id}")
         if item.book_id in resolved:

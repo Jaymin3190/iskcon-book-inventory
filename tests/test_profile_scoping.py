@@ -62,7 +62,7 @@ class ProfileScopingTests(unittest.TestCase):
             self.assertEqual(columns["profile"]["notnull"], 1, table)
             self.assertEqual(columns["profile"]["dflt_value"], "'marathon'", table)
 
-    def test_every_transactional_table_has_a_profile_trigger(self):
+    def test_every_stamped_table_has_a_profile_trigger(self):
         triggers = {
             row[0]
             for row in self.db.execute(
@@ -70,6 +70,9 @@ class ProfileScopingTests(unittest.TestCase):
             )
         }
         for table in PROFILE_TABLES:
+            if table == "books":
+                # The catalogue writes its profile explicitly (see database.py).
+                continue
             self.assertIn(f"trg_{table}_profile", triggers, table)
 
     def test_new_rows_are_stamped_with_the_active_profile(self):
@@ -114,7 +117,44 @@ class ProfileScopingTests(unittest.TestCase):
         ).lastrowid
 
         self.assertEqual(self.profile_of("expenses", expense), "non_marathon")
+        # A movement belongs to the book it moves, not to the active profile.
+        self.assertEqual(self.profile_of("stock_movements", movement), "marathon")
+
+    def test_stock_and_movements_follow_the_book(self):
+        self.set_active("non_marathon")
+        book = self.db.execute(
+            """INSERT INTO books (title, barcode, price, cost_price, profile)
+               VALUES ('Non-Marathon title', '111', 100, 50, 'non_marathon')"""
+        ).lastrowid
+        self.db.execute(
+            "INSERT INTO stock (book_id, location_id, qty) VALUES (?, 1, 4)",
+            (book,),
+        )
+        movement = self.db.execute(
+            """INSERT INTO stock_movements (book_id, location_id, qty, change_type)
+               VALUES (?, 1, 4, 'STOCK_IN')""",
+            (book,),
+        ).lastrowid
+
+        # The new book took the non-Marathon barcode slot.
+        self.assertEqual(self.profile_of("books", book), "non_marathon")
+        self.assertEqual(
+            self.db.execute(
+                "SELECT profile FROM stock WHERE book_id = ?", (book,)
+            ).fetchone()["profile"],
+            "non_marathon",
+        )
         self.assertEqual(self.profile_of("stock_movements", movement), "non_marathon")
+
+        # A stock row for a Marathon book stays Marathon even while Non-Marathon
+        # is switched on.
+        self.db.execute("INSERT INTO stock (book_id, location_id, qty) VALUES (1, 1, 2)")
+        self.assertEqual(
+            self.db.execute(
+                "SELECT profile FROM stock WHERE book_id = 1"
+            ).fetchone()["profile"],
+            "marathon",
+        )
 
     def test_unknown_stored_profile_falls_back_to_marathon(self):
         self.set_active("christmas")

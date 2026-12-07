@@ -29,12 +29,14 @@ CREATE TABLE IF NOT EXISTS books (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL,
     isbn TEXT,
-    barcode TEXT NOT NULL UNIQUE,
+    barcode TEXT NOT NULL,
     language TEXT,
     publication TEXT,
     price NUMERIC NOT NULL DEFAULT 0,
     cost_price NUMERIC NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    profile TEXT NOT NULL DEFAULT 'marathon',
+    UNIQUE (profile, barcode)
 );
 
 CREATE TABLE IF NOT EXISTS stock (
@@ -42,6 +44,7 @@ CREATE TABLE IF NOT EXISTS stock (
     location_id INTEGER NOT NULL REFERENCES locations(id),
     qty INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    profile TEXT NOT NULL DEFAULT 'marathon',
     PRIMARY KEY (book_id, location_id)
 );
 
@@ -581,20 +584,44 @@ def _migrate_transfer_numbers(conn):
             )
 
 
+# Rows that belong to another row inherit that parent's profile instead of the
+# profile that happens to be active when the row is written.
+PROFILE_PARENTS = {
+    "invoice_payments": ("invoices", "invoice_id"),
+    "stock": ("books", "book_id"),
+    "stock_movements": ("books", "book_id"),
+}
+
+
+def _drop_profile_triggers(conn):
+    for table in PROFILE_TABLES:
+        conn.execute(f"DROP TRIGGER IF EXISTS trg_{table}_profile")
+
+
 def _create_profile_trigger(conn, table):
-    """Stamp each new row with the profile that was active when it was created.
+    """Stamp each new row with the profile of its parent or the active profile.
 
     Payments follow their invoice instead of the active profile, so settling an
     older bill never moves its money into the profile that happens to be
     switched on at webhook time.
     """
-    if table == "invoice_payments":
-        source = "(SELECT i.profile FROM invoices i WHERE i.id = NEW.invoice_id)"
+    parent = PROFILE_PARENTS.get(table)
+    if parent:
+        parent_table, foreign_key = parent
+        source = (
+            f"(SELECT p.profile FROM {parent_table} p WHERE p.id = NEW.{foreign_key})"
+        )
     else:
         source = "NULL"
     allowed = ", ".join(f"'{key}'" for key in PROFILES)
+    target = (
+        "WHERE book_id = NEW.book_id AND location_id = NEW.location_id"
+        if table == "stock"
+        else "WHERE id = NEW.id"
+    )
+    conn.execute(f"DROP TRIGGER IF EXISTS trg_{table}_profile")
     conn.execute(
-        f"""CREATE TRIGGER IF NOT EXISTS trg_{table}_profile
+        f"""CREATE TRIGGER trg_{table}_profile
             AFTER INSERT ON {table}
             FOR EACH ROW
             BEGIN
@@ -604,18 +631,78 @@ def _create_profile_trigger(conn, table):
                        (SELECT CASE WHEN value IN ({allowed}) THEN value END
                           FROM app_settings WHERE key = 'active_profile'),
                        'marathon')
-                 WHERE id = NEW.id;
+                 {target};
             END"""
     )
+
+
+def _books_barcode_unique_is_global(conn) -> bool:
+    """True when the catalogue still enforces one barcode across all profiles."""
+    for index in conn.execute("PRAGMA index_list(books)").fetchall():
+        if not index[2]:
+            continue
+        columns = [
+            row[2]
+            for row in conn.execute(f"PRAGMA index_info('{index[1]}')").fetchall()
+        ]
+        if columns == ["barcode"]:
+            return True
+    return False
+
+
+def _migrate_book_profiles(conn):
+    """Give each profile its own catalogue, so the same barcode can appear twice.
+
+    SQLite cannot relax the old UNIQUE(barcode) constraint in place, so the
+    catalogue is rebuilt and copied. Ids and child references are kept, which
+    leaves stock, bills and purchase lines pointing at the same books.
+    """
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(books)")}
+    if not columns:
+        return
+    if "profile" in columns and not _books_barcode_unique_is_global(conn):
+        return
+
+    profile_expression = (
+        "COALESCE(profile, 'marathon')" if "profile" in columns else "'marathon'"
+    )
+    _drop_profile_triggers(conn)
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute("DROP TABLE IF EXISTS books_new")
+    conn.execute(
+        """CREATE TABLE books_new (
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               title TEXT NOT NULL,
+               isbn TEXT,
+               barcode TEXT NOT NULL,
+               language TEXT,
+               publication TEXT,
+               price NUMERIC NOT NULL DEFAULT 0,
+               cost_price NUMERIC NOT NULL DEFAULT 0,
+               created_at TEXT NOT NULL DEFAULT (datetime('now')),
+               profile TEXT NOT NULL DEFAULT 'marathon',
+               UNIQUE (profile, barcode)
+           )"""
+    )
+    conn.execute(
+        f"""INSERT INTO books_new
+                (id, title, isbn, barcode, language, publication, price,
+                 cost_price, created_at, profile)
+            SELECT id, title, isbn, barcode, language, publication, price,
+                   cost_price, created_at, {profile_expression}
+              FROM books"""
+    )
+    conn.execute("DROP TABLE books")
+    conn.execute("ALTER TABLE books_new RENAME TO books")
 
 
 def _migrate_profile_scoping(conn):
     """Prepare the data model for a second app profile.
 
-    Master data stays shared. Transactional tables get a ``profile`` column so a
-    later release can show each profile its own bills, transfers, purchases,
-    expenses and reports. Every existing row belongs to the Marathon profile;
-    new rows are stamped automatically with the active profile by triggers.
+    Each profile gets its own catalogue, stock and transactional records.
+    Existing rows all belong to the Marathon profile; new rows are stamped
+    automatically by triggers, either with the active profile or with the
+    profile of their parent row.
     """
     conn.execute(
         """CREATE TABLE IF NOT EXISTS app_settings (
@@ -635,19 +722,24 @@ def _migrate_profile_scoping(conn):
         conn.execute(
             f"CREATE INDEX IF NOT EXISTS idx_{table}_profile ON {table}(profile)"
         )
-        _create_profile_trigger(conn, table)
+        # The catalogue is the one table whose profile is written explicitly:
+        # its UNIQUE(profile, barcode) index is checked before an AFTER INSERT
+        # trigger runs, so a trigger would move the row to another profile too
+        # late to be safe. Every book insert sets the profile itself.
+        if table != "books":
+            _create_profile_trigger(conn, table)
 
 
 def init_db():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA foreign_keys = OFF")
     conn.executescript(SCHEMA)
     conn.execute(
         """INSERT OR IGNORE INTO app_settings (key, value)
            VALUES ('active_profile', 'marathon')"""
     )
-    _migrate_profile_scoping(conn)
     _migrate_users_zone_only(conn)
     _migrate_razorpay(conn)
     _migrate_invoice_share_tokens(conn)
@@ -659,5 +751,7 @@ def init_db():
     _migrate_distributor_online_bills(conn)
     _migrate_cash_submission_items(conn)
     _migrate_transfer_numbers(conn)
+    _migrate_book_profiles(conn)
+    _migrate_profile_scoping(conn)
     conn.commit()
     conn.close()

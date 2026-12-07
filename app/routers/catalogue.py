@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from ..auth import require_roles
 from ..database import get_db
 from ..services.audit import log_audit
+from ..services.profile import get_active_profile
 
 router = APIRouter(prefix="/api/books", tags=["books"])
 
@@ -40,21 +41,23 @@ def _visible_book(row, user):
 
 @router.get("")
 def list_books(q: str = None, db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin", "distributor", "temple"))):
-    sql = "SELECT * FROM books"
-    params = []
+    profile = get_active_profile(db)
+    sql = "SELECT * FROM books WHERE profile = ?"
+    params = [profile]
     if q:
-        sql += " WHERE title LIKE ? OR isbn LIKE ? OR barcode LIKE ?"
+        sql += " AND (title LIKE ? OR isbn LIKE ? OR barcode LIKE ?)"
         like = f"%{q}%"
-        params = [like, like, like]
+        params += [like, like, like]
     sql += " ORDER BY title"
     return [_visible_book(r, user) for r in db.execute(sql, params).fetchall()]
 
 
 @router.get("/lookup/{barcode}")
 def lookup_barcode(barcode: str, db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin", "distributor", "temple"))):
+    profile = get_active_profile(db)
     book = db.execute(
-        "SELECT * FROM books WHERE barcode = ? OR isbn = ?",
-        (barcode, barcode),
+        "SELECT * FROM books WHERE (barcode = ? OR isbn = ?) AND profile = ?",
+        (barcode, barcode, profile),
     ).fetchone()
     if not book:
         raise HTTPException(404, "No book found for this barcode/ISBN")
@@ -63,16 +66,20 @@ def lookup_barcode(barcode: str, db=Depends(get_db), user=Depends(require_roles(
 
 @router.post("")
 def create_book(data: BookIn, db=Depends(get_db), user=Depends(require_roles("super_admin"))):
-    dup = db.execute("SELECT id FROM books WHERE barcode = ?", (data.barcode,)).fetchone()
+    profile = get_active_profile(db)
+    dup = db.execute(
+        "SELECT id FROM books WHERE barcode = ? AND profile = ?",
+        (data.barcode, profile),
+    ).fetchone()
     if dup:
         raise HTTPException(409, "A book with this barcode already exists")
     if data.cost_price < 0:
         raise HTTPException(400, "Cost price cannot be negative")
     cur = db.execute(
-        """INSERT INTO books (title, isbn, barcode, language, publication, price, cost_price)
-           VALUES (?,?,?,?,?,?,?)""",
+        """INSERT INTO books (title, isbn, barcode, language, publication, price, cost_price, profile)
+           VALUES (?,?,?,?,?,?,?,?)""",
         (data.title, data.isbn, data.barcode, data.language, data.publication, data.price,
-         data.cost_price),
+         data.cost_price, profile),
     )
     db.commit()
     log_audit(db, user["id"], "BOOK_CREATE", "book", cur.lastrowid, data.title, user["username"])
@@ -81,11 +88,17 @@ def create_book(data: BookIn, db=Depends(get_db), user=Depends(require_roles("su
 
 @router.patch("/{book_id}")
 def update_book(book_id: int, data: BookPatch, db=Depends(get_db), user=Depends(require_roles("super_admin"))):
-    row = db.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
+    profile = get_active_profile(db)
+    row = db.execute(
+        "SELECT * FROM books WHERE id = ? AND profile = ?", (book_id, profile)
+    ).fetchone()
     if not row:
         raise HTTPException(404, "Book not found")
     if data.barcode is not None:
-        dup = db.execute("SELECT id FROM books WHERE barcode = ? AND id != ?", (data.barcode, book_id)).fetchone()
+        dup = db.execute(
+            "SELECT id FROM books WHERE barcode = ? AND id != ? AND profile = ?",
+            (data.barcode, book_id, profile),
+        ).fetchone()
         if dup:
             raise HTTPException(409, "A book with this barcode already exists")
     if data.cost_price is not None and data.cost_price < 0:
@@ -100,8 +113,10 @@ def update_book(book_id: int, data: BookPatch, db=Depends(get_db), user=Depends(
         fields.append(f"{key} = ?")
         values.append(val)
     if fields:
-        values.append(book_id)
-        db.execute(f"UPDATE books SET {', '.join(fields)} WHERE id = ?", values)
+        values += [book_id, profile]
+        db.execute(
+            f"UPDATE books SET {', '.join(fields)} WHERE id = ? AND profile = ?", values
+        )
         db.commit()
     log_audit(db, user["id"], "BOOK_UPDATE", "book", book_id, row["title"], user["username"])
     return {"ok": True}
@@ -109,7 +124,10 @@ def update_book(book_id: int, data: BookPatch, db=Depends(get_db), user=Depends(
 
 @router.delete("/{book_id}")
 def delete_book(book_id: int, db=Depends(get_db), user=Depends(require_roles("super_admin"))):
-    book = db.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
+    profile = get_active_profile(db)
+    book = db.execute(
+        "SELECT * FROM books WHERE id = ? AND profile = ?", (book_id, profile)
+    ).fetchone()
     if not book:
         raise HTTPException(404, "Book not found")
     row = db.execute("SELECT COALESCE(SUM(qty), 0) AS total FROM stock WHERE book_id = ?", (book_id,)).fetchone()

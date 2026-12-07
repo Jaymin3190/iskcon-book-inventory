@@ -16,6 +16,7 @@ from ..services.audit import log_audit
 from ..services.geocoding import reverse_geocode
 from ..services.invoice_pdf import build_invoice_pdf
 from ..services.ledger import check_available, move_stock
+from ..services.profile import get_active_profile
 from ..services.razorpay import (
     RazorpayError,
     close_qr_code,
@@ -322,7 +323,10 @@ def create_invoice(data: InvoiceIn, db=Depends(get_db), user=Depends(require_rol
     for it in data.items:
         if it.qty <= 0:
             raise HTTPException(400, "Quantities must be positive")
-        book = db.execute("SELECT * FROM books WHERE barcode = ? OR isbn = ?", (it.barcode, it.barcode)).fetchone()
+        book = db.execute(
+            "SELECT * FROM books WHERE (barcode = ? OR isbn = ?) AND profile = ?",
+            (it.barcode, it.barcode, get_active_profile(db)),
+        ).fetchone()
         if not book:
             raise HTTPException(400, f"Unknown barcode: {it.barcode}")
         if book["id"] in resolved_by_book:
@@ -684,8 +688,8 @@ def update_invoice(invoice_id: int, data: InvoiceEditIn, db=Depends(get_db), use
             if item.qty <= 0:
                 raise HTTPException(400, "Quantities must be positive")
             book = db.execute(
-                "SELECT * FROM books WHERE barcode = ? OR isbn = ?",
-                (item.barcode, item.barcode),
+                "SELECT * FROM books WHERE (barcode = ? OR isbn = ?) AND profile = ?",
+                (item.barcode, item.barcode, get_active_profile(db)),
             ).fetchone()
             if not book:
                 raise HTTPException(400, f"Unknown barcode: {item.barcode}")

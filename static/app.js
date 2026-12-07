@@ -491,7 +491,7 @@ function renderProfileEmpty() {
   content.innerHTML = `<div class="card profile-empty">
     <p class="login-eyebrow">${esc(state.profileLabel)} profile</p>
     <h2>${esc(state.profileLabel)} is ready</h2>
-    <p class="hint">Nothing has been recorded in this profile yet. Marathon keeps its own bills, transfers, purchases, expenses and reports.</p>
+    <p class="hint">Nothing has been recorded in this profile yet. This profile has its own catalogue, stock, bills, transfers, purchases, expenses and reports.</p>
     ${canSwitch
       ? `<button class="primary" type="button" onclick="switchProfile('marathon')">Switch back to Marathon</button>`
       : `<p class="hint">Ask a super admin to switch the app back to the Marathon profile.</p>`}

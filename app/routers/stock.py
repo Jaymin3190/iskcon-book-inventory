@@ -11,6 +11,7 @@ from ..auth import require_roles
 from ..database import get_db
 from ..services.audit import log_audit
 from ..services.ledger import check_available, ensure_stock, move_stock
+from ..services.profile import get_active_profile
 from ..services.scope import can_view, location_ids, zone_location_ids, stock_location_ids
 from ..services.timezone import format_ist_datetime, now_ist
 
@@ -37,8 +38,8 @@ def current_stock(location_id: int = None, book_id: int = None, db=Depends(get_d
              FROM stock s
              JOIN books b ON b.id = s.book_id
              JOIN locations l ON l.id = s.location_id
-             WHERE s.location_id IN ({})""".format(",".join("?" * len(ids)))
-    params = list(ids)
+             WHERE s.location_id IN ({}) AND s.profile = ?""".format(",".join("?" * len(ids)))
+    params = list(ids) + [get_active_profile(db)]
     if location_id:
         sql += " AND s.location_id = ?"
         params.append(location_id)
@@ -57,8 +58,8 @@ def stock_ledger(location_id: int = None, book_id: int = None, limit: int = 200,
              JOIN books b ON b.id = m.book_id
              JOIN locations l ON l.id = m.location_id
              LEFT JOIN users u ON u.id = m.user_id
-             WHERE m.location_id IN ({})""".format(",".join("?" * len(ids)))
-    params = list(ids)
+             WHERE m.location_id IN ({}) AND m.profile = ?""".format(",".join("?" * len(ids)))
+    params = list(ids) + [get_active_profile(db)]
     if location_id:
         sql += " AND m.location_id = ?"
         params.append(location_id)
@@ -107,8 +108,8 @@ def adjust_stock_batch(data: StockAdjustBatchIn, db=Depends(get_db), user=Depend
         raise HTTPException(403, "Manual stock adjustments are only allowed at the warehouse; use a transfer to assign stock to a zone")
     placeholders = ",".join("?" * len(book_ids))
     books = db.execute(
-        f"SELECT id, title FROM books WHERE id IN ({placeholders})",
-        book_ids,
+        f"SELECT id, title FROM books WHERE id IN ({placeholders}) AND profile = ?",
+        [*book_ids, get_active_profile(db)],
     ).fetchall()
     books_by_id = {book["id"]: book for book in books}
     missing_ids = [book_id for book_id in book_ids if book_id not in books_by_id]
@@ -155,7 +156,10 @@ def adjust_stock(data: StockAdjustIn, db=Depends(get_db), user=Depends(require_r
     ).fetchone()
     if not location or location["type"] != "warehouse" or location["parent_id"] is not None:
         raise HTTPException(403, "Manual stock adjustments are only allowed at the warehouse; use a transfer to assign stock to a zone")
-    book = db.execute("SELECT * FROM books WHERE id = ?", (data.book_id,)).fetchone()
+    book = db.execute(
+        "SELECT * FROM books WHERE id = ? AND profile = ?",
+        (data.book_id, get_active_profile(db)),
+    ).fetchone()
     if not book:
         raise HTTPException(404, "Book not found")
     change_type = "STOCK_IN" if data.qty > 0 else "STOCK_OUT"
