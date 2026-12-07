@@ -1175,13 +1175,17 @@ def distributors_report(zone_id: int = None, db=Depends(get_db), user=Depends(re
     elif has_role(user, "zone_admin"):
         zone_id = user["zone_id"]
 
-    # A zone leader may also distribute books. Show them once they have at least
-    # one bill credited to them, so ordinary zone leaders do not clutter the list.
+    # Every active zone leader is listed, because a leader often also distributes
+    # books and should be trackable from day one. Their totals stay at zero until
+    # a bill is explicitly credited to them; ordinary walk-in zone bills remain
+    # zone cash. An inactive leader only stays on the list with past bills.
     where = f"""(u.role = 'distributor' OR (
-                    u.role = 'zone_admin' AND EXISTS (
-                        SELECT 1 FROM invoices ix
-                         WHERE ix.distributor_id = u.id
-                           AND ix.status IN {SETTLED_SQL}
+                    u.role = 'zone_admin' AND (
+                        u.is_active = 1 OR EXISTS (
+                            SELECT 1 FROM invoices ix
+                             WHERE ix.distributor_id = u.id
+                               AND ix.status IN {SETTLED_SQL}
+                        )
                     )
                 ))"""
     params = []
@@ -1225,7 +1229,7 @@ def distributors_report(zone_id: int = None, db=Depends(get_db), user=Depends(re
               FROM users u
               LEFT JOIN locations l ON l.id = u.zone_id
               WHERE {where}
-              ORDER BY l.name, u.name"""
+              ORDER BY l.name, invoice_count DESC, u.name"""
     rows = []
     for row in db.execute(sql, params).fetchall():
         data = dict(row)

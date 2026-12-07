@@ -129,6 +129,36 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
         details = distributor_details(2, db=self.db, user=self.super_admin)
         self.assertEqual(details["summary"]["ledger_total"], 100)
 
+    def test_active_zone_leader_is_listed_before_any_bill(self):
+        # A leader who has not distributed yet still appears, with zero totals,
+        # so the zone can see the person and open their details from day one.
+        distributors = {
+            row["id"]: row for row in distributors_report(db=self.db, user=self.super_admin)
+        }
+        self.assertIn(4, distributors)
+        leader = distributors[4]
+        self.assertEqual(leader["role"], "zone_admin")
+        self.assertEqual(leader["invoice_count"], 0)
+        self.assertEqual(leader["revenue"], 0)
+        self.assertEqual(leader["books_sold"], 0)
+        self.assertEqual(leader["outstanding"], 0)
+        self.assertEqual(leader["pending_to_temple"], 0)
+
+        details = distributor_details(4, db=self.db, user=self.super_admin)
+        self.assertEqual(details["summary"]["invoice_count"], 0)
+        self.assertEqual(details["summary"]["revenue"], 0)
+        self.assertEqual(details["invoices"], [])
+        self.assertEqual(details["books"], [])
+
+    def test_inactive_zone_leader_without_bills_is_not_listed(self):
+        self.db.execute("UPDATE users SET is_active = 0 WHERE id = 4")
+        self.db.commit()
+
+        distributors = {
+            row["id"]: row for row in distributors_report(db=self.db, user=self.super_admin)
+        }
+        self.assertNotIn(4, distributors)
+
     def test_leader_from_another_zone_cannot_be_selected(self):
         from fastapi import HTTPException
 
