@@ -1,8 +1,14 @@
 import secrets
 import sqlite3
+from datetime import datetime
 
 from .config import DB_PATH
 from .services.profile import PROFILES, PROFILE_TABLES
+
+# Bump this whenever a migration rewrites existing data. A database that is
+# older than this version is backed up before the migration runs.
+SCHEMA_VERSION = 1
+BACKUP_KEEP = 5
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS locations (
@@ -730,11 +736,50 @@ def _migrate_profile_scoping(conn):
             _create_profile_trigger(conn, table)
 
 
+def _prune_backups(directory, keep=BACKUP_KEEP):
+    backups = sorted(directory.glob("inventory-*.db"), key=lambda path: path.name)
+    for old in backups[:-keep]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+
+
+def _backup_before_migration(conn):
+    """Snapshot the whole database before a schema upgrade changes it.
+
+    Uses SQLite's online backup API, so the copy is consistent even with the
+    WAL file in use. Copies are kept in ``data/backups``; the most recent
+    ``BACKUP_KEEP`` are retained so a failed upgrade can always be undone.
+    """
+    directory = DB_PATH.parent / "backups"
+    directory.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    target = directory / f"inventory-{stamp}.db"
+    suffix = 1
+    while target.exists():
+        target = directory / f"inventory-{stamp}-{suffix}.db"
+        suffix += 1
+
+    dest = sqlite3.connect(target)
+    try:
+        conn.backup(dest)
+    finally:
+        dest.close()
+    _prune_backups(directory)
+    return target
+
+
 def init_db():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    is_new = not DB_PATH.exists()
     conn = sqlite3.connect(DB_PATH)
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA foreign_keys = OFF")
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if not is_new and version < SCHEMA_VERSION:
+        # Never migrate a live database without a restorable copy of it.
+        _backup_before_migration(conn)
     conn.executescript(SCHEMA)
     conn.execute(
         """INSERT OR IGNORE INTO app_settings (key, value)
@@ -753,5 +798,6 @@ def init_db():
     _migrate_transfer_numbers(conn)
     _migrate_book_profiles(conn)
     _migrate_profile_scoping(conn)
+    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()
     conn.close()
