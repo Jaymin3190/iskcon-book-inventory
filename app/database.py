@@ -302,6 +302,12 @@ CREATE TABLE IF NOT EXISTS razorpay_webhook_events (
     event_type TEXT NOT NULL,
     received_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 """
 
 
@@ -567,6 +573,10 @@ def init_db():
     conn = sqlite3.connect(DB_PATH)
     conn.execute("PRAGMA journal_mode = WAL")
     conn.executescript(SCHEMA)
+    conn.execute(
+        """INSERT OR IGNORE INTO app_settings (key, value)
+           VALUES ('active_profile', 'marathon')"""
+    )
     _migrate_users_zone_only(conn)
     _migrate_razorpay(conn)
     _migrate_invoice_share_tokens(conn)

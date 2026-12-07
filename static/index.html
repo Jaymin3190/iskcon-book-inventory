@@ -7,7 +7,7 @@
 <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png?v=2">
 <link rel="apple-touch-icon" href="favicon-180.png?v=2">
 <title>ISKCON Jamnagar Book Management</title>
-<link rel="stylesheet" href="style.css?v=74">
+<link rel="stylesheet" href="style.css?v=75">
 </head>
 <body>
 <div id="loginView">
@@ -60,6 +60,11 @@
           <span aria-hidden="true">&#9776;</span>
           <span>Menu</span>
         </button>
+        <div id="profileSwitch" class="profile-switch" hidden>
+          <label for="profileSelect" class="profile-switch-label">Profile</label>
+          <select id="profileSelect" aria-label="Active profile" onchange="switchProfile(this.value)"></select>
+          <span id="profileBadge" class="profile-badge" hidden></span>
+        </div>
         <h1 id="pageTitle">Dashboard</h1>
         <div class="topbar-user">
           <span id="userInfo" class="topbar-user-info"></span>
@@ -87,6 +92,6 @@
 
 <div id="toast" hidden></div>
 
-<script src="app.js?v=106"></script>
+<script src="app.js?v=107"></script>
 </body>
 </html>

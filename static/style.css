@@ -182,6 +182,34 @@ nav#tabs button:focus-visible { outline: 2px solid #e0b276; outline-offset: 2px;
   background: #fff; color: #6b5a3a; font-family: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
 }
 #menuToggle:hover { background: #f5efe2; }
+.profile-switch { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; min-width: 0; }
+.profile-switch[hidden] { display: none; }
+.profile-switch-label {
+  color: #8a6d3b; font-size: 10px; font-weight: 700;
+  letter-spacing: .08em; text-transform: uppercase; white-space: nowrap;
+}
+#profileSelect {
+  padding: 6px 8px; border: 1px solid #d8c9a8; border-radius: 7px; background: #fff;
+  color: #6b4a1f; font-family: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+#profileSelect:focus-visible { outline: 3px solid #b8732c; outline-offset: 2px; }
+.profile-badge {
+  display: inline-flex; align-items: center; padding: 4px 9px; border-radius: 999px;
+  background: #f1e6d2; color: #6b4a1f; font-size: 11px; font-weight: 700; white-space: nowrap;
+}
+.profile-badge[hidden] { display: none; }
+.profile-badge.non-marathon { background: #fbe4c2; color: #8a4b00; }
+.profile-empty { max-width: 640px; }
+.profile-empty h2 { margin: 4px 0 10px; }
+.profile-empty .primary { margin-top: 12px; }
+@media (max-width: 600px) {
+  .profile-switch-label { display: none; }
+  #profileSelect { padding: 5px 6px; font-size: 11px; max-width: 118px; }
+  .profile-badge { font-size: 10px; padding: 3px 7px; }
+}
+@media print {
+  .profile-switch { display: none !important; }
+}
 button.logout-btn {
   flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
   padding: 7px 13px; border: 1px solid #d8c9a8; border-radius: 7px;

@@ -1,4 +1,4 @@
-const state = { token: localStorage.getItem('tk') || '', user: null, activeTab: 'dashboard', books: [], scCountId: null, cart: [], distributorSales: [], locations: [], posDistributors: [], zones: [], zoneDistributors: [], auditRows: [], stockRows: [], damagedRows: [], payZoneAdmins: [], payPendingRows: [], payPendingPicked: new Set(), invoicePdf: null, dailyZoneDays: 14, salesSummary: null, reportBestSellers: [], reportZoneId: null, reportPreset: 'this_month', reportFrom: '', reportTo: '', bankOverview: null };
+const state = { token: localStorage.getItem('tk') || '', user: null, activeTab: 'dashboard', profile: 'marathon', profileLabel: 'Marathon', profileOptions: [], books: [], scCountId: null, cart: [], distributorSales: [], locations: [], posDistributors: [], zones: [], zoneDistributors: [], auditRows: [], stockRows: [], damagedRows: [], payZoneAdmins: [], payPendingRows: [], payPendingPicked: new Set(), invoicePdf: null, dailyZoneDays: 14, salesSummary: null, reportBestSellers: [], reportZoneId: null, reportPreset: 'this_month', reportFrom: '', reportTo: '', bankOverview: null };
 
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
@@ -367,6 +367,10 @@ window.addEventListener('resize', updateTableTopScrolls);
 const RENDER = { dashboard, books, stock, transfers: renderTransfers, purchases, returns: renderReturns, pos, payments, bank: bankDeposits, reports, finance, audit, users, locations };
 
 function renderCurrentTab() {
+  if (state.profile === 'non_marathon') {
+    renderProfileEmpty();
+    return Promise.resolve();
+  }
   return RENDER[state.activeTab]().then(() => {
     document.querySelectorAll('#content table').forEach(table => {
       if (table.parentElement.classList.contains('table-scroll')) return;
@@ -387,7 +391,7 @@ async function login() {
     state.token = res.token;
     localStorage.setItem('tk', res.token);
     state.user = res.user;
-    showApp();
+    await showApp();
   } catch (e) { document.getElementById('loginError').textContent = e.message; }
 }
 
@@ -409,16 +413,104 @@ function setPageTitle(label) {
   document.title = `${label} · ISKCON Book Inventory`;
 }
 
+const PROFILE_FALLBACK = [
+  { id: 'marathon', label: 'Marathon' },
+  { id: 'non_marathon', label: 'Non-Marathon' },
+];
+
+async function loadProfile() {
+  try {
+    const res = await api('/api/profile');
+    state.profile = res.profile || 'marathon';
+    state.profileLabel = res.label || 'Marathon';
+    state.profileOptions = Array.isArray(res.profiles) && res.profiles.length
+      ? res.profiles
+      : PROFILE_FALLBACK;
+  } catch (e) {
+    state.profile = 'marathon';
+    state.profileLabel = 'Marathon';
+    state.profileOptions = PROFILE_FALLBACK;
+  }
+  renderProfileSwitch();
+}
+
+function renderProfileSwitch() {
+  const box = document.getElementById('profileSwitch');
+  if (!box) return;
+  const select = document.getElementById('profileSelect');
+  const badge = document.getElementById('profileBadge');
+  const options = state.profileOptions.length ? state.profileOptions : PROFILE_FALLBACK;
+  select.innerHTML = options
+    .map(option => `<option value="${esc(option.id)}">${esc(option.label)}</option>`)
+    .join('');
+  select.value = state.profile;
+  const canSwitch = hasRole('super_admin');
+  box.hidden = false;
+  select.hidden = !canSwitch;
+  badge.hidden = canSwitch;
+  badge.textContent = state.profileLabel;
+  badge.classList.toggle('non-marathon', state.profile === 'non_marathon');
+  document.body.dataset.profile = state.profile;
+}
+
+async function switchProfile(profile) {
+  const select = document.getElementById('profileSelect');
+  if (!hasRole('super_admin') || !profile || profile === state.profile) {
+    if (select) select.value = state.profile;
+    return;
+  }
+  const options = state.profileOptions.length ? state.profileOptions : PROFILE_FALLBACK;
+  const option = options.find(item => item.id === profile);
+  const label = option ? option.label : profile;
+  if (!confirm(`Switch the whole app to the ${label} profile? Everyone using the app will see the ${label} profile.`)) {
+    if (select) select.value = state.profile;
+    return;
+  }
+  if (select) select.disabled = true;
+  try {
+    const res = await api('/api/profile', { method: 'POST', body: { profile } });
+    state.profile = res.profile || profile;
+    state.profileLabel = res.label || label;
+    if (Array.isArray(res.profiles) && res.profiles.length) state.profileOptions = res.profiles;
+    renderProfileSwitch();
+    toast(`Switched to ${state.profileLabel} profile`, 'success');
+    closeModal();
+    renderCurrentTab().catch(e => toast(e.message, 'error'));
+  } catch (e) {
+    toast(e.message, 'error');
+    renderProfileSwitch();
+  } finally {
+    if (select) select.disabled = false;
+  }
+}
+
+function renderProfileEmpty() {
+  const content = document.getElementById('content');
+  if (!content) return;
+  const canSwitch = hasRole('super_admin');
+  content.innerHTML = `<div class="card profile-empty">
+    <p class="login-eyebrow">${esc(state.profileLabel)} profile</p>
+    <h2>No data in this profile yet</h2>
+    <p class="hint">This profile is empty for now. Marathon books, stock, bills and reports stay in the Marathon profile.</p>
+    ${canSwitch
+      ? `<button class="primary" type="button" onclick="switchProfile('marathon')">Switch back to Marathon</button>`
+      : `<p class="hint">Ask a super admin to switch the app back to the Marathon profile.</p>`}
+  </div>`;
+}
+
 function logout() {
   stopCam();
   state.token = ''; state.user = null; localStorage.removeItem('tk');
   state.invoicePdf = null; state.pendingPayment = null;
+  state.profile = 'marathon'; state.profileLabel = 'Marathon';
+  const profileSwitch = document.getElementById('profileSwitch');
+  if (profileSwitch) profileSwitch.hidden = true;
   setSidebarOpen(false);
   document.getElementById('appView').hidden = true;
   document.getElementById('loginView').hidden = false;
 }
 
-function showApp() {
+async function showApp() {
   document.getElementById('loginView').hidden = true;
   document.getElementById('appView').hidden = false;
   const u = state.user;
@@ -432,6 +524,7 @@ function showApp() {
     `<strong>${esc(u.name)}</strong><span>${esc(roleLabel)} · ${esc(loc)}</span>`;
   document.getElementById('userAvatar').textContent = av;
   document.getElementById('sidebarAvatar').textContent = av;
+  await loadProfile();
   const nav = document.getElementById('tabs');
   setSidebarOpen(false);
   const allowedTabs = TABS.filter(t => hasAnyRole(...t.roles));
@@ -5639,7 +5732,7 @@ document.getElementById('logoutBtn').addEventListener('click', logout);
   try {
     const res = await api('/api/auth/me', { public: true });
     state.user = res.user;
-    showApp();
+    await showApp();
   } catch (e) { logout(); }
 })();
 
