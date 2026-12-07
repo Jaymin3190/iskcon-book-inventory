@@ -535,7 +535,7 @@ async function showApp() {
   }).join('');
   const availableTabs = nav.querySelectorAll('button');
   document.getElementById('appView').classList.toggle('single-tab-nav', availableTabs.length === 1);
-  nav.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
+  nav.querySelectorAll('button').forEach(b => b.addEventListener('click', async () => {
     nav.querySelectorAll('button').forEach(x => x.classList.remove('active'));
     b.classList.add('active');
     state.activeTab = b.dataset.tab;
@@ -543,6 +543,7 @@ async function showApp() {
     setPageTitle(b.textContent.trim());
     stopCam();
     setSidebarOpen(false);
+    await loadProfile();
     renderCurrentTab().catch(e => toast(e.message, 'error'));
   }));
   const savedTab = localStorage.getItem('activeTab');
