@@ -199,9 +199,6 @@ nav#tabs button:focus-visible { outline: 2px solid #e0b276; outline-offset: 2px;
 }
 .profile-badge[hidden] { display: none; }
 .profile-badge.non-marathon { background: #fbe4c2; color: #8a4b00; }
-.profile-empty { max-width: 640px; }
-.profile-empty h2 { margin: 4px 0 10px; }
-.profile-empty .primary { margin-top: 12px; }
 @media (max-width: 600px) {
   .profile-switch-label { display: none; }
   #profileSelect { padding: 5px 6px; font-size: 11px; max-width: 118px; }

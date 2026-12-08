@@ -211,8 +211,8 @@ def list_invoices(db=Depends(get_db), user=Depends(require_roles("super_admin", 
              JOIN locations l ON l.id = i.location_id
              LEFT JOIN users u ON u.id = i.cashier_id
              LEFT JOIN users d ON d.id = i.distributor_id
-             WHERE i.location_id IN ({})""".format(",".join("?" * len(ids)))
-    params = list(ids)
+             WHERE i.location_id IN ({}) AND i.profile = ?""".format(",".join("?" * len(ids)))
+    params = list(ids) + [get_active_profile(db)]
     if user["role"] == "distributor":
         sql += " AND (i.cashier_id = ? OR i.distributor_id = ?)"
         params.extend([user["id"], user["id"]])
@@ -239,8 +239,8 @@ def export_invoices(db=Depends(get_db), user=Depends(require_roles("super_admin"
              LEFT JOIN users u ON u.id = i.cashier_id
              LEFT JOIN invoice_items ii ON ii.invoice_id = i.id
              LEFT JOIN books b ON b.id = ii.book_id
-             WHERE i.location_id IN ({})""".format(",".join("?" * len(ids)))
-    params = list(ids)
+             WHERE i.location_id IN ({}) AND i.profile = ?""".format(",".join("?" * len(ids)))
+    params = list(ids) + [get_active_profile(db)]
     if user["role"] == "distributor":
         sql += " AND (i.cashier_id = ? OR i.distributor_id = ?)"
         params.extend([user["id"], user["id"]])
@@ -250,12 +250,14 @@ def export_invoices(db=Depends(get_db), user=Depends(require_roles("super_admin"
 
 @router.post("/invoices")
 def create_invoice(data: InvoiceIn, db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin", "distributor", "temple"))):
+    profile = get_active_profile(db)
     request_id = (data.client_request_id or "").strip() or None
     if request_id and len(request_id) > 120:
         raise HTTPException(400, "Invalid client request id")
     if request_id:
         existing = db.execute(
-            "SELECT * FROM invoices WHERE client_request_id = ?", (request_id,)
+            "SELECT * FROM invoices WHERE client_request_id = ? AND profile = ?",
+            (request_id, profile),
         ).fetchone()
         if existing:
             if existing["cashier_id"] != user["id"]:
@@ -443,7 +445,8 @@ def create_invoice(data: InvoiceIn, db=Depends(get_db), user=Depends(require_rol
                 logger.error("Could not close orphan Razorpay QR %s: %s", qr_code["id"], error)
         if request_id:
             existing = db.execute(
-                "SELECT * FROM invoices WHERE client_request_id = ?", (request_id,)
+                "SELECT * FROM invoices WHERE client_request_id = ? AND profile = ?",
+                (request_id, profile),
             ).fetchone()
             if existing and existing["cashier_id"] == user["id"]:
                 return invoice_creation_result(db, existing, duplicate=True)
@@ -481,7 +484,10 @@ def cancel_razorpay_invoice(
     user=Depends(require_roles("super_admin", "zone_admin", "distributor", "temple")),
 ):
     """Void an unpaid Razorpay QR and put the reserved stock back."""
-    inv = db.execute("SELECT * FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
+    inv = db.execute(
+        "SELECT * FROM invoices WHERE id = ? AND profile = ?",
+        (invoice_id, get_active_profile(db)),
+    ).fetchone()
     if not inv:
         raise HTTPException(404, "Invoice not found")
     if inv["location_id"] not in invoice_location_ids(db, user):
@@ -508,7 +514,8 @@ def cancel_razorpay_invoice(
 
     # The qr_code.closed webhook may win the race and settle the invoice first.
     current = db.execute(
-        "SELECT * FROM invoices WHERE id = ?", (invoice_id,)
+        "SELECT * FROM invoices WHERE id = ? AND profile = ?",
+        (invoice_id, get_active_profile(db)),
     ).fetchone()
     if current["status"] == "paid":
         raise HTTPException(409, "This invoice has already been paid")
@@ -539,8 +546,8 @@ def get_invoice(invoice_id: int, db=Depends(get_db), user=Depends(require_roles(
            JOIN locations l ON l.id = i.location_id
            LEFT JOIN users u ON u.id = i.cashier_id
            LEFT JOIN users d ON d.id = i.distributor_id
-           WHERE i.id = ?""",
-        (invoice_id,),
+           WHERE i.id = ? AND i.profile = ?""",
+        (invoice_id, get_active_profile(db)),
     ).fetchone()
     if not inv:
         raise HTTPException(404, "Invoice not found")
@@ -589,8 +596,8 @@ def assign_invoice_distributor(
         """SELECT i.id, i.invoice_number, i.location_id, i.distributor_id,
                   i.status, l.type AS location_type
              FROM invoices i JOIN locations l ON l.id = i.location_id
-            WHERE i.id = ?""",
-        (invoice_id,),
+            WHERE i.id = ? AND i.profile = ?""",
+        (invoice_id, get_active_profile(db)),
     ).fetchone()
     if not invoice:
         raise HTTPException(404, "Invoice not found")
@@ -640,7 +647,10 @@ def assign_invoice_distributor(
 
 @router.patch("/invoices/{invoice_id}")
 def update_invoice(invoice_id: int, data: InvoiceEditIn, db=Depends(get_db), user=Depends(require_roles("super_admin", "distributor"))):
-    inv = db.execute("SELECT * FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
+    inv = db.execute(
+        "SELECT * FROM invoices WHERE id = ? AND profile = ?",
+        (invoice_id, get_active_profile(db)),
+    ).fetchone()
     if not inv:
         raise HTTPException(404, "Invoice not found")
     if inv["status"] in ("pending", "failed"):
@@ -823,8 +833,8 @@ def update_invoice(invoice_id: int, data: InvoiceEditIn, db=Depends(get_db), use
            JOIN locations l ON l.id = i.location_id
            LEFT JOIN users u ON u.id = i.cashier_id
            LEFT JOIN users d ON d.id = i.distributor_id
-           WHERE i.id = ?""",
-        (invoice_id,),
+           WHERE i.id = ? AND i.profile = ?""",
+        (invoice_id, get_active_profile(db)),
     ).fetchone()
     items = db.execute(
         """SELECT ii.*, b.title, b.barcode
@@ -848,7 +858,10 @@ def receive_invoice_payment(
     user=Depends(require_roles("super_admin", "zone_admin")),
 ):
     """Record money the zone collects from a distributor, in full or in part."""
-    inv = db.execute("SELECT * FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
+    inv = db.execute(
+        "SELECT * FROM invoices WHERE id = ? AND profile = ?",
+        (invoice_id, get_active_profile(db)),
+    ).fetchone()
     if not inv:
         raise HTTPException(404, "Invoice not found")
     if inv["location_id"] not in invoice_location_ids(db, user):
@@ -931,8 +944,8 @@ def collect_invoice_payments(
               FROM invoices i
               LEFT JOIN users u ON u.id = i.cashier_id
               LEFT JOIN users d ON d.id = i.distributor_id
-             WHERE i.id IN ({placeholders})""",
-        invoice_ids,
+             WHERE i.id IN ({placeholders}) AND i.profile = ?""",
+        invoice_ids + [get_active_profile(db)],
     ).fetchall()
     found = {row["id"]: row for row in rows}
     missing = [invoice_id for invoice_id in invoice_ids if invoice_id not in found]
@@ -1180,8 +1193,8 @@ def print_invoice(invoice_id: int, db=Depends(get_db), user=Depends(require_role
            JOIN locations l ON l.id = i.location_id
            LEFT JOIN users u ON u.id = i.cashier_id
            LEFT JOIN users d ON d.id = i.distributor_id
-           WHERE i.id = ?""",
-        (invoice_id,),
+           WHERE i.id = ? AND i.profile = ?""",
+        (invoice_id, get_active_profile(db)),
     ).fetchone()
     if not inv:
         raise HTTPException(404, "Invoice not found")
@@ -1211,8 +1224,8 @@ def download_invoice_pdf(invoice_id: int, db=Depends(get_db), user=Depends(requi
            JOIN locations l ON l.id = i.location_id
            LEFT JOIN users u ON u.id = i.cashier_id
            LEFT JOIN users d ON d.id = i.distributor_id
-           WHERE i.id = ?""",
-        (invoice_id,),
+           WHERE i.id = ? AND i.profile = ?""",
+        (invoice_id, get_active_profile(db)),
     ).fetchone()
     if not inv:
         raise HTTPException(404, "Invoice not found")
@@ -1240,7 +1253,10 @@ def download_invoice_pdf(invoice_id: int, db=Depends(get_db), user=Depends(requi
 def delete_invoice(invoice_id: int, db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin", "distributor", "temple"))):
     if user["role"] == "distributor":
         raise HTTPException(403, "Distributors cannot delete invoices")
-    inv = db.execute("SELECT * FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
+    inv = db.execute(
+        "SELECT * FROM invoices WHERE id = ? AND profile = ?",
+        (invoice_id, get_active_profile(db)),
+    ).fetchone()
     if not inv:
         raise HTTPException(404, "Invoice not found")
     if inv["location_id"] not in invoice_location_ids(db, user):
@@ -1269,7 +1285,8 @@ def delete_invoice(invoice_id: int, db=Depends(get_db), user=Depends(require_rol
                 ) from error
             # The qr_code.closed webhook can settle the bill before we delete it.
             inv = db.execute(
-                "SELECT * FROM invoices WHERE id = ?", (invoice_id,)
+                "SELECT * FROM invoices WHERE id = ? AND profile = ?",
+                (invoice_id, get_active_profile(db)),
             ).fetchone()
             if inv["status"] == "paid":
                 raise HTTPException(

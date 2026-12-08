@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from ..auth import require_roles
 from ..database import get_db
 from ..services.audit import log_audit
+from ..services.profile import profile_condition
 
 router = APIRouter(prefix="/api/bank", tags=["bank"])
 BANK_ROLES = ("super_admin",)
@@ -50,37 +51,45 @@ def _overview(db):
         "SELECT amount FROM bank_opening_balance WHERE id = 1"
     ).fetchone()
     cash_total = float(db.execute(
-        "SELECT COALESCE(SUM(amount), 0) AS total FROM bank_cash_deposits"
+        f"""SELECT COALESCE(SUM(amount), 0) AS total
+              FROM bank_cash_deposits
+             WHERE {profile_condition(db, 'profile')}"""
     ).fetchone()["total"] or 0)
     upi_total = float(db.execute(
-        "SELECT COALESCE(SUM(amount), 0) AS total FROM bank_upi_settlements"
+        f"""SELECT COALESCE(SUM(amount), 0) AS total
+              FROM bank_upi_settlements
+             WHERE {profile_condition(db, 'profile')}"""
     ).fetchone()["total"] or 0)
     opening_amount = float(opening["amount"]) if opening else None
     opening_value = opening_amount or 0
 
     cash_deposits = db.execute(
-        """SELECT d.*, u.name AS recorded_by_name,
+        f"""SELECT d.*, u.name AS recorded_by_name,
                   (SELECT GROUP_CONCAT(cs.receipt_number, ', ')
                      FROM bank_cash_deposit_items i
                      JOIN cash_submissions cs ON cs.id = i.cash_submission_id
-                    WHERE i.deposit_id = d.id) AS source_receipts
+                    WHERE i.deposit_id = d.id
+                      AND {profile_condition(db, 'cs.profile')}) AS source_receipts
              FROM bank_cash_deposits d
              JOIN users u ON u.id = d.recorded_by
+            WHERE {profile_condition(db, 'd.profile')}
             ORDER BY d.deposited_at DESC, d.id DESC"""
     ).fetchall()
     upi_settlements = db.execute(
-        """SELECT s.*, u.name AS recorded_by_name
+        f"""SELECT s.*, u.name AS recorded_by_name
              FROM bank_upi_settlements s
              JOIN users u ON u.id = s.recorded_by
+            WHERE {profile_condition(db, 's.profile')}
             ORDER BY s.settled_at DESC, s.id DESC"""
     ).fetchall()
     available_payment_in = db.execute(
-        """SELECT cs.id, cs.receipt_number, cs.created_at, cs.amount,
+        f"""SELECT cs.id, cs.receipt_number, cs.created_at, cs.amount,
                   z.name AS zone_name, u.name AS submitted_by_name
              FROM cash_submissions cs
              JOIN locations z ON z.id = cs.zone_id
              JOIN users u ON u.id = cs.submitted_by
             WHERE cs.status = 'confirmed'
+              AND {profile_condition(db, 'cs.profile')}
               AND NOT EXISTS (
                     SELECT 1 FROM bank_cash_deposit_items i
                     WHERE i.cash_submission_id = cs.id
@@ -165,6 +174,7 @@ def record_cash_deposit(
                   FROM cash_submissions cs
                  WHERE cs.id IN ({placeholders})
                    AND cs.status = 'confirmed'
+                   AND {profile_condition(db, 'cs.profile')}
                    AND NOT EXISTS (
                          SELECT 1 FROM bank_cash_deposit_items i
                          WHERE i.cash_submission_id = cs.id

@@ -367,10 +367,6 @@ window.addEventListener('resize', updateTableTopScrolls);
 const RENDER = { dashboard, books, stock, transfers: renderTransfers, purchases, returns: renderReturns, pos, payments, bank: bankDeposits, reports, finance, audit, users, locations };
 
 function renderCurrentTab() {
-  if (state.profile === 'non_marathon') {
-    renderProfileEmpty();
-    return Promise.resolve();
-  }
   return RENDER[state.activeTab]().then(() => {
     document.querySelectorAll('#content table').forEach(table => {
       if (table.parentElement.classList.contains('table-scroll')) return;
@@ -482,20 +478,6 @@ async function switchProfile(profile) {
   } finally {
     if (select) select.disabled = false;
   }
-}
-
-function renderProfileEmpty() {
-  const content = document.getElementById('content');
-  if (!content) return;
-  const canSwitch = hasRole('super_admin');
-  content.innerHTML = `<div class="card profile-empty">
-    <p class="login-eyebrow">${esc(state.profileLabel)} profile</p>
-    <h2>${esc(state.profileLabel)} is ready</h2>
-    <p class="hint">Nothing has been recorded in this profile yet. This profile has its own catalogue, stock, bills, transfers, purchases, expenses and reports.</p>
-    ${canSwitch
-      ? `<button class="primary" type="button" onclick="switchProfile('marathon')">Switch back to Marathon</button>`
-      : `<p class="hint">Ask a super admin to switch the app back to the Marathon profile.</p>`}
-  </div>`;
 }
 
 function logout() {

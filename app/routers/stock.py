@@ -197,7 +197,10 @@ def create_count(data: CountStartIn, db=Depends(get_db), user=Depends(require_ro
 
 @router.post("/counts/{count_id}/items")
 def add_count_items(count_id: int, items: list[CountItemIn], db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin", "temple"))):
-    count = db.execute("SELECT * FROM stock_counts WHERE id = ?", (count_id,)).fetchone()
+    count = db.execute(
+        "SELECT * FROM stock_counts WHERE id = ? AND profile = ?",
+        (count_id, get_active_profile(db)),
+    ).fetchone()
     if not count:
         raise HTTPException(404, "Count not found")
     if count["status"] != "open":
@@ -205,6 +208,12 @@ def add_count_items(count_id: int, items: list[CountItemIn], db=Depends(get_db),
     if count["location_id"] not in stock_location_ids(db, user):
         raise HTTPException(403, "Forbidden")
     for it in items:
+        book = db.execute(
+            "SELECT id FROM books WHERE id = ? AND profile = ?",
+            (it.book_id, get_active_profile(db)),
+        ).fetchone()
+        if not book:
+            raise HTTPException(404, f"Book not found: {it.book_id}")
         db.execute(
             """INSERT INTO stock_count_items (count_id, book_id, counted_qty)
                VALUES (?,?,?)
@@ -217,7 +226,10 @@ def add_count_items(count_id: int, items: list[CountItemIn], db=Depends(get_db),
 
 @router.post("/counts/{count_id}/complete")
 def complete_count(count_id: int, db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin", "temple"))):
-    count = db.execute("SELECT * FROM stock_counts WHERE id = ?", (count_id,)).fetchone()
+    count = db.execute(
+        "SELECT * FROM stock_counts WHERE id = ? AND profile = ?",
+        (count_id, get_active_profile(db)),
+    ).fetchone()
     if not count:
         raise HTTPException(404, "Count not found")
     if count["status"] != "open":
@@ -249,7 +261,10 @@ def complete_count(count_id: int, db=Depends(get_db), user=Depends(require_roles
 
 @router.delete("/counts/{count_id}")
 def delete_count(count_id: int, db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin", "temple"))):
-    count = db.execute("SELECT * FROM stock_counts WHERE id = ?", (count_id,)).fetchone()
+    count = db.execute(
+        "SELECT * FROM stock_counts WHERE id = ? AND profile = ?",
+        (count_id, get_active_profile(db)),
+    ).fetchone()
     if not count:
         raise HTTPException(404, "Count not found")
     if count["status"] != "open":
@@ -289,10 +304,10 @@ def list_transfers(db=Depends(get_db), user=Depends(require_roles("super_admin",
                  JOIN locations f ON f.id = t.from_location_id
                  JOIN locations to_l ON to_l.id = t.to_location_id
                  LEFT JOIN users ru ON ru.id = t.requested_by
-                 WHERE t.to_location_id IN ({})
+                 WHERE t.to_location_id IN ({}) AND t.profile = ?
                  ORDER BY t.id DESC""".format(",".join("?" * len(ids)))
         return [
-            dict(r) for r in db.execute(sql, list(ids)).fetchall()
+            dict(r) for r in db.execute(sql, list(ids) + [get_active_profile(db)]).fetchall()
         ]
     ids = location_ids(db, user)
     sql = """SELECT t.*,
@@ -305,9 +320,10 @@ def list_transfers(db=Depends(get_db), user=Depends(require_roles("super_admin",
              JOIN locations f ON f.id = t.from_location_id
              JOIN locations to_l ON to_l.id = t.to_location_id
              LEFT JOIN users ru ON ru.id = t.requested_by
-             WHERE t.from_location_id IN ({}) OR t.to_location_id IN ({})
+             WHERE (t.from_location_id IN ({}) OR t.to_location_id IN ({}))
+               AND t.profile = ?
              ORDER BY t.id DESC""".format(",".join("?" * len(ids)), ",".join("?" * len(ids)))
-    params = list(ids) + list(ids)
+    params = list(ids) + list(ids) + [get_active_profile(db)]
     return [dict(r) for r in db.execute(sql, params).fetchall()]
 
 
@@ -326,8 +342,8 @@ def _load_transfer(db, transfer_id: int):
            LEFT JOIN users au ON au.id = t.approved_by
            LEFT JOIN users du ON du.id = t.dispatched_by
            LEFT JOIN users rcu ON rcu.id = t.received_by
-           WHERE t.id = ?""",
-        (transfer_id,),
+           WHERE t.id = ? AND t.profile = ?""",
+        (transfer_id, get_active_profile(db)),
     ).fetchone()
     if not t:
         raise HTTPException(404, "Transfer not found")
@@ -484,7 +500,10 @@ def print_transfer(transfer_id: int, db=Depends(get_db), user=Depends(require_ro
 
 @router.delete("/transfers/{transfer_id}")
 def delete_transfer(transfer_id: int, db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin"))):
-    t = db.execute("SELECT * FROM transfers WHERE id = ?", (transfer_id,)).fetchone()
+    t = db.execute(
+        "SELECT * FROM transfers WHERE id = ? AND profile = ?",
+        (transfer_id, get_active_profile(db)),
+    ).fetchone()
     if not t:
         raise HTTPException(404, "Transfer not found")
     if not _can_view_transfer(db, user, t):
@@ -565,7 +584,10 @@ def request_transfer(data: TransferIn, db=Depends(get_db), user=Depends(require_
         requested_qty[it.book_id] = requested_qty.get(it.book_id, 0) + it.qty
     shortages = []
     for book_id, qty in requested_qty.items():
-        book = db.execute("SELECT title FROM books WHERE id = ?", (book_id,)).fetchone()
+        book = db.execute(
+            "SELECT title FROM books WHERE id = ? AND profile = ?",
+            (book_id, get_active_profile(db)),
+        ).fetchone()
         if not book:
             raise HTTPException(404, f"Book not found: {book_id}")
         if not check_available(db, book_id, data.from_location_id, qty):
@@ -601,7 +623,10 @@ def approve_transfer(transfer_id: int, db=Depends(get_db), user=Depends(require_
     """
     if user["role"] != "super_admin":
         raise HTTPException(403, "Only the super admin can approve transfers")
-    t = db.execute("SELECT * FROM transfers WHERE id = ?", (transfer_id,)).fetchone()
+    t = db.execute(
+        "SELECT * FROM transfers WHERE id = ? AND profile = ?",
+        (transfer_id, get_active_profile(db)),
+    ).fetchone()
     if not t:
         raise HTTPException(404, "Transfer not found")
     if not _can_view_transfer(db, user, t):
@@ -621,7 +646,10 @@ def approve_transfer(transfer_id: int, db=Depends(get_db), user=Depends(require_
 def reject_transfer(transfer_id: int, db=Depends(get_db), user=Depends(require_roles("super_admin"))):
     if user["role"] != "super_admin":
         raise HTTPException(403, "Only the super admin can reject transfers")
-    t = db.execute("SELECT * FROM transfers WHERE id = ?", (transfer_id,)).fetchone()
+    t = db.execute(
+        "SELECT * FROM transfers WHERE id = ? AND profile = ?",
+        (transfer_id, get_active_profile(db)),
+    ).fetchone()
     if not t:
         raise HTTPException(404, "Transfer not found")
     if not _can_view_transfer(db, user, t):
@@ -636,7 +664,10 @@ def reject_transfer(transfer_id: int, db=Depends(get_db), user=Depends(require_r
 
 @router.post("/transfers/{transfer_id}/dispatch")
 def dispatch_transfer(transfer_id: int, db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin"))):
-    t = db.execute("SELECT * FROM transfers WHERE id = ?", (transfer_id,)).fetchone()
+    t = db.execute(
+        "SELECT * FROM transfers WHERE id = ? AND profile = ?",
+        (transfer_id, get_active_profile(db)),
+    ).fetchone()
     if not t:
         raise HTTPException(404, "Transfer not found")
     if user["role"] == "zone_admin" and not _can_view_transfer(db, user, t):
@@ -658,7 +689,10 @@ def dispatch_transfer(transfer_id: int, db=Depends(get_db), user=Depends(require
         requested_qty[it["book_id"]] = requested_qty.get(it["book_id"], 0) + it["qty"]
     for book_id, qty in requested_qty.items():
         if not check_available(db, book_id, t["from_location_id"], qty):
-            book = db.execute("SELECT title FROM books WHERE id = ?", (book_id,)).fetchone()
+            book = db.execute(
+                "SELECT title FROM books WHERE id = ? AND profile = ?",
+                (book_id, get_active_profile(db)),
+            ).fetchone()
             shortages.append(f"{book['title']} (need {qty})")
     if shortages:
         raise HTTPException(400, "Insufficient warehouse stock to issue: " + ", ".join(shortages))
@@ -675,7 +709,10 @@ def dispatch_transfer(transfer_id: int, db=Depends(get_db), user=Depends(require
 
 @router.post("/transfers/{transfer_id}/receive")
 def receive_transfer(transfer_id: int, db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin", "temple"))):
-    t = db.execute("SELECT * FROM transfers WHERE id = ?", (transfer_id,)).fetchone()
+    t = db.execute(
+        "SELECT * FROM transfers WHERE id = ? AND profile = ?",
+        (transfer_id, get_active_profile(db)),
+    ).fetchone()
     if not t:
         raise HTTPException(404, "Transfer not found")
     if user["role"] != "super_admin" and not can_view(db, user, t["to_location_id"]):
@@ -713,9 +750,9 @@ def list_returns(db=Depends(get_db), user=Depends(require_roles("super_admin", "
                     (SELECT COALESCE(SUM(qty),0) FROM return_items WHERE return_id = r.id) AS units
              FROM returns r
              JOIN locations l ON l.id = r.location_id
-             WHERE r.location_id IN ({})
+             WHERE r.location_id IN ({}) AND r.profile = ?
              ORDER BY r.id DESC""".format(",".join("?" * len(ids)))
-    return [dict(r) for r in db.execute(sql, list(ids)).fetchall()]
+    return [dict(r) for r in db.execute(sql, list(ids) + [get_active_profile(db)]).fetchall()]
 
 
 @router.get("/returns/{return_id}")
@@ -729,8 +766,8 @@ def get_return(return_id: int, db=Depends(get_db), user=Depends(require_roles("s
            LEFT JOIN locations cl ON cl.id = r.credit_location_id
            LEFT JOIN users cu ON cu.id = r.created_by
            LEFT JOIN users pu ON pu.id = r.processed_by
-           WHERE r.id = ?""",
-        (return_id,),
+           WHERE r.id = ? AND r.profile = ?""",
+        (return_id, get_active_profile(db)),
     ).fetchone()
     if not r:
         raise HTTPException(404, "Return not found")
@@ -755,8 +792,13 @@ def create_return(data: ReturnIn, db=Depends(get_db), user=Depends(require_roles
         raise HTTPException(403, "Forbidden")
     shortages = []
     for it in data.items:
+        book = db.execute(
+            "SELECT title FROM books WHERE id = ? AND profile = ?",
+            (it.book_id, get_active_profile(db)),
+        ).fetchone()
+        if not book:
+            raise HTTPException(404, f"Book not found: {it.book_id}")
         if not check_available(db, it.book_id, data.location_id, it.qty):
-            book = db.execute("SELECT title FROM books WHERE id = ?", (it.book_id,)).fetchone()
             shortages.append(f"{book['title']} (need {it.qty})")
     if shortages:
         raise HTTPException(400, "Insufficient stock to return: " + ", ".join(shortages))
@@ -779,7 +821,10 @@ def create_return(data: ReturnIn, db=Depends(get_db), user=Depends(require_roles
 
 @router.patch("/returns/{return_id}/process")
 def process_return(return_id: int, credit_location_id: int, db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin"))):
-    r = db.execute("SELECT * FROM returns WHERE id = ?", (return_id,)).fetchone()
+    r = db.execute(
+        "SELECT * FROM returns WHERE id = ? AND profile = ?",
+        (return_id, get_active_profile(db)),
+    ).fetchone()
     if not r:
         raise HTTPException(404, "Return not found")
     if r["status"] != "recorded":
@@ -800,7 +845,10 @@ def process_return(return_id: int, credit_location_id: int, db=Depends(get_db), 
 
 @router.delete("/returns/{return_id}")
 def delete_return(return_id: int, db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin"))):
-    r = db.execute("SELECT * FROM returns WHERE id = ?", (return_id,)).fetchone()
+    r = db.execute(
+        "SELECT * FROM returns WHERE id = ? AND profile = ?",
+        (return_id, get_active_profile(db)),
+    ).fetchone()
     if not r:
         raise HTTPException(404, "Return not found")
     if r["status"] != "recorded":
@@ -842,9 +890,9 @@ def list_damaged(db=Depends(get_db), user=Depends(require_roles("super_admin", "
              FROM damaged d
              JOIN locations l ON l.id = d.location_id
              JOIN books b ON b.id = d.book_id
-             WHERE d.location_id IN ({})
+             WHERE d.location_id IN ({}) AND d.profile = ?
              ORDER BY d.id DESC""".format(",".join("?" * len(ids)))
-    return [dict(r) for r in db.execute(sql, list(ids)).fetchall()]
+    return [dict(r) for r in db.execute(sql, list(ids) + [get_active_profile(db)]).fetchall()]
 
 
 @router.post("/damaged")
@@ -855,6 +903,12 @@ def record_damaged(data: DamagedIn, db=Depends(get_db), user=Depends(require_rol
         raise HTTPException(400, "Quantity must be positive")
     if data.location_id not in location_ids(db, user):
         raise HTTPException(403, "Forbidden")
+    book = db.execute(
+        "SELECT id FROM books WHERE id = ? AND profile = ?",
+        (data.book_id, get_active_profile(db)),
+    ).fetchone()
+    if not book:
+        raise HTTPException(404, "Book not found")
     if not check_available(db, data.book_id, data.location_id, data.qty):
         raise HTTPException(400, "Insufficient stock to write off")
     cur = db.execute(
@@ -869,7 +923,10 @@ def record_damaged(data: DamagedIn, db=Depends(get_db), user=Depends(require_rol
 
 @router.delete("/damaged/{damaged_id}")
 def delete_damaged(damaged_id: int, db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin", "temple"))):
-    d = db.execute("SELECT * FROM damaged WHERE id = ?", (damaged_id,)).fetchone()
+    d = db.execute(
+        "SELECT * FROM damaged WHERE id = ? AND profile = ?",
+        (damaged_id, get_active_profile(db)),
+    ).fetchone()
     if not d:
         raise HTTPException(404, "Damaged record not found")
     if d["location_id"] not in location_ids(db, user):

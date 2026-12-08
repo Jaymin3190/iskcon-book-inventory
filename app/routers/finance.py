@@ -17,7 +17,7 @@ from ..auth import require_roles
 from ..database import get_db
 from ..services.audit import log_audit
 from ..services.ledger import check_available, move_stock
-from ..services.profile import get_active_profile
+from ..services.profile import get_active_profile, profile_condition
 from ..services.scope import finance_location_ids
 
 router = APIRouter(prefix="/api/finance", tags=["finance"])
@@ -125,7 +125,9 @@ def list_purchases(
                FROM purchases p
                JOIN locations l ON l.id = p.location_id
                LEFT JOIN users u ON u.id = p.created_by
-              WHERE p.location_id IN ({})""".format(",".join("?" * len(ids)))
+              WHERE p.location_id IN ({}) AND {}""".format(
+        ",".join("?" * len(ids)), profile_condition(db, "p.profile")
+    )
     params = list(ids)
     if frm:
         sql += " AND p.purchase_date >= ?"
@@ -153,15 +155,19 @@ def get_purchase(
     db=Depends(get_db),
     user=Depends(require_roles("super_admin", "zone_admin", "temple")),
 ):
-    purchase = db.execute("SELECT * FROM purchases WHERE id = ?", (purchase_id,)).fetchone()
+    purchase = db.execute(
+        f"SELECT * FROM purchases WHERE id = ? AND {profile_condition(db, 'profile')}",
+        (purchase_id,),
+    ).fetchone()
     if not purchase:
         raise HTTPException(404, "Purchase not found")
     if purchase["location_id"] not in finance_location_ids(db, user):
         raise HTTPException(403, "Forbidden")
     items = db.execute(
-        """SELECT pi.*, b.title, b.barcode
+        f"""SELECT pi.*, b.title, b.barcode
              FROM purchase_items pi JOIN books b ON b.id = pi.book_id
-            WHERE pi.purchase_id = ? ORDER BY pi.id""",
+            WHERE pi.purchase_id = ? AND {profile_condition(db, 'b.profile')}
+            ORDER BY pi.id""",
         (purchase_id,),
     ).fetchall()
     data = dict(purchase)
@@ -187,6 +193,8 @@ def create_purchase(
         if existing:
             if existing["created_by"] != user["id"]:
                 raise HTTPException(409, "This request id is already in use")
+            if existing["profile"] != get_active_profile(db):
+                raise HTTPException(409, "This request id is already in use")
             return _purchase_result(db, existing, duplicate=True)
     if not data.items:
         raise HTTPException(400, "A purchase bill needs at least one book")
@@ -199,7 +207,9 @@ def create_purchase(
     bill_number = (data.bill_number or "").strip() or None
     if bill_number:
         duplicate_bill = db.execute(
-            "SELECT id FROM purchases WHERE supplier = ? AND bill_number = ?",
+            f"""SELECT id FROM purchases
+                 WHERE supplier = ? AND bill_number = ?
+                   AND {profile_condition(db, 'profile')}""",
             (supplier, bill_number),
         ).fetchone()
         if duplicate_bill:
@@ -295,6 +305,8 @@ def create_purchase(
                 "SELECT * FROM purchases WHERE client_request_id = ?", (request_id,)
             ).fetchone()
             if existing and existing["created_by"] == user["id"]:
+                if existing["profile"] != get_active_profile(db):
+                    raise HTTPException(409, "This request id is already in use")
                 return _purchase_result(db, existing, duplicate=True)
         raise
     except sqlite3.Error:
@@ -316,7 +328,10 @@ def delete_purchase(
     db=Depends(get_db),
     user=Depends(require_roles("super_admin", "temple")),
 ):
-    purchase = db.execute("SELECT * FROM purchases WHERE id = ?", (purchase_id,)).fetchone()
+    purchase = db.execute(
+        f"SELECT * FROM purchases WHERE id = ? AND {profile_condition(db, 'profile')}",
+        (purchase_id,),
+    ).fetchone()
     if not purchase:
         raise HTTPException(404, "Purchase not found")
     if purchase["location_id"] not in finance_location_ids(db, user):
@@ -380,7 +395,8 @@ def list_expenses(
                 FROM expenses e
                 LEFT JOIN locations l ON l.id = e.location_id
                 LEFT JOIN users u ON u.id = e.created_by
-               WHERE {where}"""
+               WHERE {where}
+                 AND {profile_condition(db, 'e.profile')}"""
     if frm:
         sql += " AND e.expense_date >= ?"
         params.append(frm)
@@ -409,6 +425,8 @@ def create_expense(
         ).fetchone()
         if existing:
             if existing["created_by"] != user["id"]:
+                raise HTTPException(409, "This request id is already in use")
+            if existing["profile"] != get_active_profile(db):
                 raise HTTPException(409, "This request id is already in use")
             return {"id": existing["id"], "duplicate": True}
     expense_date = _as_date(data.expense_date, "Expense date")
@@ -444,9 +462,12 @@ def create_expense(
         db.rollback()
         if request_id:
             existing = db.execute(
-                "SELECT id, created_by FROM expenses WHERE client_request_id = ?", (request_id,)
+                "SELECT id, created_by, profile FROM expenses WHERE client_request_id = ?",
+                (request_id,),
             ).fetchone()
             if existing and existing["created_by"] == user["id"]:
+                if existing["profile"] != get_active_profile(db):
+                    raise HTTPException(409, "This request id is already in use")
                 return {"id": existing["id"], "duplicate": True}
         raise
     log_audit(
@@ -463,7 +484,10 @@ def delete_expense(
     db=Depends(get_db),
     user=Depends(require_roles("super_admin", "zone_admin", "temple")),
 ):
-    expense = db.execute("SELECT * FROM expenses WHERE id = ?", (expense_id,)).fetchone()
+    expense = db.execute(
+        f"SELECT * FROM expenses WHERE id = ? AND {profile_condition(db, 'profile')}",
+        (expense_id,),
+    ).fetchone()
     if not expense:
         raise HTTPException(404, "Expense not found")
     if expense["location_id"] is not None:

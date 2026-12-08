@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from ..auth import require_roles
 from ..database import get_db
 from ..services.audit import log_audit
+from ..services.profile import profile_condition
 from ..services.scope import payment_zone_ids, zone_location_ids
 from ..services.timezone import format_ist_datetime
 
@@ -105,6 +106,7 @@ def _zone_cash_rows(db, zone_user):
               JOIN locations l ON l.id = i.location_id
               LEFT JOIN users u ON u.id = i.cashier_id
              WHERE i.location_id IN ({placeholders})
+               AND {profile_condition(db, 'i.profile')}
              ORDER BY i.created_at, i.id""",
         list(ids),
     ).fetchall()
@@ -275,7 +277,7 @@ def _submission_detail(db, payment_id: int):
              JOIN locations z ON z.id = cs.zone_id
              JOIN users u ON u.id = cs.submitted_by
              JOIN users r ON r.id = cs.recorded_by
-            WHERE cs.id = ?""",
+            WHERE cs.id = ? AND {profile_condition(db, 'cs.profile')}""",
         (payment_id,),
     ).fetchone()
     if not row:
@@ -291,6 +293,7 @@ def _submission_detail(db, payment_id: int):
              JOIN locations l ON l.id = i.location_id
              LEFT JOIN users u ON u.id = i.cashier_id
             WHERE csi.submission_id = ?
+              AND {profile_condition(db, 'i.profile')}
             ORDER BY csi.id""",
         (payment_id,),
     ).fetchall()
@@ -521,14 +524,18 @@ def list_payments(db=Depends(get_db), user=Depends(require_roles(*VIEW_ROLES))):
                 JOIN locations z ON z.id = cs.zone_id
                 JOIN users u ON u.id = cs.submitted_by
                 JOIN users r ON r.id = cs.recorded_by"""
+    profile = profile_condition(db, "cs.profile")
     if user["role"] == "zone_admin":
         rows = db.execute(
-            base + " WHERE cs.submitted_by = ? ORDER BY cs.id DESC", (user["id"],)
+            base + f" WHERE cs.submitted_by = ? AND {profile} ORDER BY cs.id DESC",
+            (user["id"],),
         ).fetchall()
     else:
         ids = payment_zone_ids(db, user)
         rows = db.execute(
-            base + " WHERE cs.zone_id IN ({}) ORDER BY cs.id DESC".format(",".join("?" * len(ids))),
+            base + " WHERE cs.zone_id IN ({}) AND {} ORDER BY cs.id DESC".format(
+                ",".join("?" * len(ids)), profile
+            ),
             list(ids),
         ).fetchall()
     return [dict(r) for r in rows]

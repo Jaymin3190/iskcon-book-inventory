@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from ..auth import has_role, require_roles
 from ..database import get_db
+from ..services.profile import profile_condition
 from ..services.scope import (
     finance_location_ids,
     invoice_location_ids,
@@ -47,7 +48,10 @@ def _pending_cash_to_temple(db, zone_id, distributor_id=None):
     ids = zone_location_ids(db, zone_id)
     if not ids:
         return 0.0
-    filters = ["i.location_id IN ({})".format(",".join("?" * len(ids)))]
+    filters = [
+        "i.location_id IN ({})".format(",".join("?" * len(ids))),
+        profile_condition(db, "i.profile"),
+    ]
     params = list(ids)
     if distributor_id is not None:
         filters.append(
@@ -81,8 +85,10 @@ def sales_report(frm: str = None, to: str = None, location_id: int = None, db=De
                                    WHERE p.invoice_id = i.id)),0) AS collected
              FROM invoices i
              JOIN locations l ON l.id = i.location_id
-             WHERE i.location_id IN ({}) AND i.status IN {settled}""".format(
-                 ",".join("?" * len(ids)), settled=SETTLED_SQL)
+             WHERE i.location_id IN ({}) AND i.status IN {settled}
+               AND {profile}""".format(
+                 ",".join("?" * len(ids)), settled=SETTLED_SQL,
+                 profile=profile_condition(db, "i.profile"))
     params = list(ids)
     if frm:
         sql += " AND datetime(i.created_at, '+5 hours', '+30 minutes') >= ?"
@@ -109,7 +115,10 @@ def sales_by_book(frm: str = None, to: str = None, location_id: int = None, db=D
              FROM invoice_items ii
              JOIN invoices i ON i.id = ii.invoice_id
              JOIN books b ON b.id = ii.book_id
-             WHERE i.location_id IN ({}) AND i.status IN ('paid','partial','unpaid')""".format(",".join("?" * len(ids)))
+             WHERE i.location_id IN ({}) AND i.status IN ('paid','partial','unpaid')
+               AND {profile}""".format(
+                   ",".join("?" * len(ids)),
+                   profile=profile_condition(db, "i.profile"))
     params = list(ids)
     if location_id is not None:
         sql += " AND i.location_id = ?"
@@ -171,6 +180,7 @@ def sales_summary_report(
         where = [
             location_sql,
             "i.status IN {}".format(SETTLED_SQL),
+            profile_condition(db, "i.profile"),
             "date(i.created_at, '+5 hours', '+30 minutes') >= ?",
             "date(i.created_at, '+5 hours', '+30 minutes') <= ?",
         ]
@@ -488,7 +498,10 @@ def profit_loss_report(
         return empty_report()
 
     ph = ",".join("?" * len(id_list))
-    inv_where = f"i.location_id IN ({ph}) AND i.status IN ('paid','partial','unpaid')"
+    inv_where = (
+        f"i.location_id IN ({ph}) AND i.status IN ('paid','partial','unpaid')"
+        f" AND {profile_condition(db, 'i.profile')}"
+    )
     inv_params = list(id_list)
     if frm:
         inv_where += " AND datetime(i.created_at, '+5 hours', '+30 minutes') >= ?"
@@ -540,6 +553,7 @@ def profit_loss_report(
     else:
         expense_where = f"e.location_id IN ({ph})"
         expense_params = list(id_list)
+    expense_where += f" AND {profile_condition(db, 'e.profile')}"
     if frm:
         expense_where += " AND e.expense_date >= ?"
         expense_params.append(frm)
@@ -555,7 +569,9 @@ def profit_loss_report(
     ).fetchall()
     expense_total = round(sum(float(r["amount"] or 0) for r in expense_categories), 2)
 
-    damaged_where = f"d.location_id IN ({ph})"
+    damaged_where = (
+        f"d.location_id IN ({ph}) AND {profile_condition(db, 'd.profile')}"
+    )
     damaged_params = list(id_list)
     if frm:
         damaged_where += " AND datetime(d.created_at, '+5 hours', '+30 minutes') >= ?"
@@ -571,7 +587,9 @@ def profit_loss_report(
         damaged_params,
     ).fetchone()
 
-    purchase_where = f"p.location_id IN ({ph})"
+    purchase_where = (
+        f"p.location_id IN ({ph}) AND {profile_condition(db, 'p.profile')}"
+    )
     purchase_params = list(id_list)
     if frm:
         purchase_where += " AND p.purchase_date >= ?"
@@ -733,7 +751,10 @@ def distributor_sales_report(frm: str = None, to: str = None, db=Depends(get_db)
              JOIN locations l ON l.id = i.location_id
              JOIN invoice_items ii ON ii.invoice_id = i.id
              JOIN books b ON b.id = ii.book_id
-             WHERE i.location_id IN ({}) AND i.status IN ('paid','partial','unpaid')""".format(",".join("?" * len(ids)))
+             WHERE i.location_id IN ({}) AND i.status IN ('paid','partial','unpaid')
+               AND {profile}""".format(
+                   ",".join("?" * len(ids)),
+                   profile=profile_condition(db, "i.profile"))
     params = list(ids)
     if has_role(user, "zone_admin"):
         sql += " AND u.zone_id = ?"
@@ -763,6 +784,7 @@ def stock_summary(db=Depends(get_db), user=Depends(require_roles("super_admin", 
                         COALESCE(SUM(s.qty * b.price),0) AS stock_value
                    FROM locations l
                    LEFT JOIN stock s ON s.location_id = l.id
+                                    AND {stock_profile}
                    LEFT JOIN books b ON b.id = s.book_id
                   GROUP BY l.id
              ),
@@ -770,12 +792,14 @@ def stock_summary(db=Depends(get_db), user=Depends(require_roles("super_admin", 
                  SELECT i.location_id, COALESCE(SUM(ii.qty),0) AS books_sold
                    FROM invoices i JOIN invoice_items ii ON ii.invoice_id = i.id
                   WHERE i.status IN ('paid','partial','unpaid')
+                    AND {invoice_profile}
                   GROUP BY i.location_id
              ),
              taken_by_location AS (
                  SELECT location_id, COALESCE(SUM(qty),0) AS books_taken
                    FROM stock_movements
                   WHERE change_type IN ('TRANSFER_IN', 'TRANSFER_REVERSED_OUT')
+                    AND {movement_profile}
                   GROUP BY location_id
              ),
              direct_metrics AS (
@@ -792,7 +816,8 @@ def stock_summary(db=Depends(get_db), user=Depends(require_roles("super_admin", 
                         (SELECT COUNT(DISTINCT stock.book_id)
                            FROM zone_tree subtree
                            JOIN stock ON stock.location_id = subtree.id
-                          WHERE subtree.root_id = tree.root_id AND stock.qty > 0) AS skus,
+                          WHERE subtree.root_id = tree.root_id AND stock.qty > 0
+                            AND {zone_stock_profile}) AS skus,
                         SUM(metrics.books_left) AS books_left,
                         SUM(metrics.stock_value) AS stock_value,
                         SUM(metrics.books_sold) AS books_sold,
@@ -816,7 +841,13 @@ def stock_summary(db=Depends(get_db), user=Depends(require_roles("super_admin", 
                JOIN direct_metrics direct ON direct.location_id = l.id
                LEFT JOIN zone_metrics zones ON zones.root_id = l.id
               WHERE l.id IN ({})
-              ORDER BY l.type, l.name""".format(",".join("?" * len(ids)))
+              ORDER BY l.type, l.name""".format(
+                  ",".join("?" * len(ids)),
+                  stock_profile=profile_condition(db, "s.profile"),
+                  invoice_profile=profile_condition(db, "i.profile"),
+                  movement_profile=profile_condition(db, "stock_movements.profile"),
+                  zone_stock_profile=profile_condition(db, "stock.profile"),
+              )
     return [dict(r) for r in db.execute(sql, list(ids)).fetchall()]
 
 
@@ -832,11 +863,13 @@ def stock_summary_books(location_id: int, db=Depends(get_db), user=Depends(requi
     if not location:
         raise HTTPException(404, "Location not found")
     books = db.execute(
-        """SELECT b.id AS book_id, b.title, b.barcode, b.isbn, b.price,
+        f"""SELECT b.id AS book_id, b.title, b.barcode, b.isbn, b.price,
                   COALESCE(s.qty, 0) AS qty,
                   COALESCE(s.qty, 0) * b.price AS stock_value
            FROM books b
            LEFT JOIN stock s ON s.book_id = b.id AND s.location_id = ?
+                            AND {profile_condition(db, 's.profile')}
+           WHERE {profile_condition(db, 'b.profile')}
            ORDER BY b.title, b.barcode""",
         (location_id,),
     ).fetchall()
@@ -881,6 +914,7 @@ def daily_zone_sales(days: int = 14, db=Depends(get_db), user=Depends(require_ro
               JOIN tree t ON t.id = i.location_id
               JOIN invoice_items ii ON ii.invoice_id = i.id
              WHERE i.status IN ('paid','partial','unpaid')
+               AND {profile_condition(db, 'i.profile')}
                AND t.root_id IN ({zone_placeholders})
                AND date(i.created_at, '+5 hours', '+30 minutes') >= ?
              GROUP BY day, t.root_id
@@ -944,6 +978,7 @@ def zone_overview(db=Depends(get_db), user=Depends(require_roles("super_admin", 
                           COALESCE(SUM(CASE WHEN i.payment_mode = 'ledger' THEN i.total ELSE 0 END),0) AS ledger_total
                      FROM invoices i JOIN tree t ON t.id = i.location_id
                     WHERE i.status IN ('paid','partial','unpaid')
+                      AND {invoice_profile}
                     GROUP BY t.root_id
                ),
                sold_agg AS (
@@ -952,6 +987,7 @@ def zone_overview(db=Depends(get_db), user=Depends(require_roles("super_admin", 
                      JOIN tree t ON t.id = i.location_id
                      JOIN invoice_items ii ON ii.invoice_id = i.id
                     WHERE i.status IN ('paid','partial','unpaid')
+                      AND {sold_invoice_profile}
                     GROUP BY t.root_id
                ),
                stock_agg AS (
@@ -961,6 +997,7 @@ def zone_overview(db=Depends(get_db), user=Depends(require_roles("super_admin", 
                           COALESCE(SUM(s.qty * b.price),0) AS stock_value
                      FROM tree t
                      LEFT JOIN stock s ON s.location_id = t.id
+                                      AND {stock_profile}
                      LEFT JOIN books b ON b.id = s.book_id
                     GROUP BY t.root_id
                ),
@@ -970,6 +1007,7 @@ def zone_overview(db=Depends(get_db), user=Depends(require_roles("super_admin", 
                      FROM tree t
                      JOIN stock_movements m ON m.location_id = t.id
                     WHERE m.change_type IN ('TRANSFER_IN', 'TRANSFER_REVERSED_OUT')
+                      AND {movement_profile}
                     GROUP BY t.root_id
                )
              SELECT l.id, l.code, l.name,
@@ -984,6 +1022,7 @@ def zone_overview(db=Depends(get_db), user=Depends(require_roles("super_admin", 
                                  WHERE (ix.distributor_id = u.id
                                         OR (ix.distributor_id IS NULL AND ix.cashier_id = u.id))
                                    AND ix.status IN ('paid','partial','unpaid')
+                                   AND {cashier_invoice_profile}
                             )
                         ))) AS distributor_count,
                     COALESCE(ia.invoice_count,0) AS invoice_count,
@@ -1002,7 +1041,14 @@ def zone_overview(db=Depends(get_db), user=Depends(require_roles("super_admin", 
              LEFT JOIN taken_agg ta ON ta.root_id = l.id
              LEFT JOIN sold_agg sa ON sa.root_id = l.id
              WHERE l.type = 'zone' AND l.id IN ({})
-             ORDER BY l.name""".format(",".join("?" * len(ids)))
+             ORDER BY l.name""".format(
+                 ",".join("?" * len(ids)),
+                 invoice_profile=profile_condition(db, "i.profile"),
+                 sold_invoice_profile=profile_condition(db, "i.profile"),
+                 stock_profile=profile_condition(db, "s.profile"),
+                 movement_profile=profile_condition(db, "m.profile"),
+                 cashier_invoice_profile=profile_condition(db, "ix.profile"),
+             )
     rows = [dict(r) for r in db.execute(sql, list(ids)).fetchall()]
     for row in rows:
         row["pending_cash"] = _pending_cash_to_temple(db, row["id"])
@@ -1022,14 +1068,14 @@ def godown_overview(db=Depends(get_db), user=Depends(require_roles("super_admin"
 
     location_id = warehouse["id"]
     stock = db.execute(
-        """SELECT COALESCE(SUM(s.qty),0) AS stock_units,
+        f"""SELECT COALESCE(SUM(s.qty),0) AS stock_units,
                   COALESCE(SUM(s.qty * b.price),0) AS stock_value
              FROM stock s JOIN books b ON b.id = s.book_id
-            WHERE s.location_id = ?""",
+            WHERE s.location_id = ? AND {profile_condition(db, 's.profile')}""",
         (location_id,),
     ).fetchone()
     sales = db.execute(
-        """SELECT COUNT(*) AS invoice_count,
+        f"""SELECT COUNT(*) AS invoice_count,
                   COALESCE(SUM(i.total),0) AS revenue,
                   COALESCE(SUM((SELECT COALESCE(SUM(p.amount),0)
                                   FROM invoice_payments p WHERE p.invoice_id = i.id)),0) AS collected,
@@ -1041,13 +1087,15 @@ def godown_overview(db=Depends(get_db), user=Depends(require_roles("super_admin"
                                     THEN i.total ELSE 0 END),0) AS razorpay_total,
                   COALESCE(SUM(CASE WHEN i.payment_mode = 'ledger' THEN i.total ELSE 0 END),0) AS ledger_total
              FROM invoices i
-            WHERE i.location_id = ? AND i.status IN ('paid','partial','unpaid')""",
+            WHERE i.location_id = ? AND i.status IN ('paid','partial','unpaid')
+              AND {profile_condition(db, 'i.profile')}""",
         (location_id,),
     ).fetchone()
     books_sold = db.execute(
-        """SELECT COALESCE(SUM(ii.qty),0) AS books_sold
+        f"""SELECT COALESCE(SUM(ii.qty),0) AS books_sold
              FROM invoices i JOIN invoice_items ii ON ii.invoice_id = i.id
-            WHERE i.location_id = ? AND i.status IN ('paid','partial','unpaid')""",
+            WHERE i.location_id = ? AND i.status IN ('paid','partial','unpaid')
+              AND {profile_condition(db, 'i.profile')}""",
         (location_id,),
     ).fetchone()["books_sold"]
 
@@ -1082,7 +1130,7 @@ def zone_books_report(
         raise HTTPException(403, "Forbidden")
 
     rows = db.execute(
-        """WITH RECURSIVE tree(id) AS (
+        f"""WITH RECURSIVE tree(id) AS (
                SELECT ?
                UNION ALL
                SELECT l.id FROM locations l JOIN tree t ON l.parent_id = t.id
@@ -1091,6 +1139,7 @@ def zone_books_report(
                SELECT m.book_id, SUM(m.qty) AS qty
                  FROM stock_movements m JOIN tree t ON t.id = m.location_id
                 WHERE m.change_type IN ('TRANSFER_IN', 'TRANSFER_REVERSED_OUT')
+                  AND {profile_condition(db, 'm.profile')}
                 GROUP BY m.book_id
            ),
            sold AS (
@@ -1099,11 +1148,13 @@ def zone_books_report(
                  JOIN tree t ON t.id = i.location_id
                  JOIN invoice_items ii ON ii.invoice_id = i.id
                 WHERE i.status IN ('paid','partial','unpaid')
+                  AND {profile_condition(db, 'i.profile')}
                 GROUP BY ii.book_id
            ),
            remaining AS (
                SELECT s.book_id, SUM(s.qty) AS qty
                  FROM stock s JOIN tree t ON t.id = s.location_id
+                WHERE {profile_condition(db, 's.profile')}
                 GROUP BY s.book_id
            )
            SELECT b.id AS book_id, b.title, b.barcode,
@@ -1114,9 +1165,10 @@ def zone_books_report(
              LEFT JOIN taken ON taken.book_id = b.id
              LEFT JOIN sold ON sold.book_id = b.id
              LEFT JOIN remaining ON remaining.book_id = b.id
-            WHERE COALESCE(taken.qty,0) != 0
+            WHERE (COALESCE(taken.qty,0) != 0
                OR COALESCE(sold.qty,0) != 0
-               OR COALESCE(remaining.qty,0) != 0
+               OR COALESCE(remaining.qty,0) != 0)
+              AND {profile_condition(db, 'b.profile')}
             ORDER BY b.title, b.barcode""",
         (zone_id,),
     ).fetchall()
@@ -1144,8 +1196,10 @@ def zone_invoices(zone_id: int, db=Depends(get_db), user=Depends(require_roles("
              FROM invoices i
              JOIN locations l ON l.id = i.location_id
              LEFT JOIN users u ON u.id = i.cashier_id
-             WHERE i.location_id IN ({})
-             ORDER BY i.id DESC""".format(",".join("?" * len(ids)))
+             WHERE i.location_id IN ({}) AND {}
+             ORDER BY i.id DESC""".format(
+        ",".join("?" * len(ids)), profile_condition(db, "i.profile")
+    )
     rows = []
     for row in db.execute(sql, list(ids)).fetchall():
         data = dict(row)
@@ -1169,12 +1223,15 @@ def distributors_report(zone_id: int = None, db=Depends(get_db), user=Depends(re
     # books and should be trackable from day one. A bill credited to another
     # distributor keeps that attribution; bills rung by the leader themselves
     # count under them. An inactive leader only stays on the list with past bills.
+    i_profile = profile_condition(db, "i.profile")
+    ix_profile = profile_condition(db, "ix.profile")
     where = f"""(u.role = 'distributor' OR (
                     u.role = 'zone_admin' AND (
                         u.is_active = 1 OR EXISTS (
                             SELECT 1 FROM invoices ix
                              WHERE ix.distributor_id = u.id
                                AND ix.status IN {SETTLED_SQL}
+                               AND {ix_profile}
                         )
                     )
                 ))"""
@@ -1187,34 +1244,43 @@ def distributors_report(zone_id: int = None, db=Depends(get_db), user=Depends(re
                      l.name AS zone_name,
                      (SELECT COUNT(*) FROM invoices i
                        WHERE COALESCE(i.distributor_id, i.cashier_id) = u.id
+                         AND {i_profile}
                          AND i.status IN {SETTLED_SQL}) AS invoice_count,
                      (SELECT COALESCE(SUM(i.total),0) FROM invoices i
                        WHERE COALESCE(i.distributor_id, i.cashier_id) = u.id
+                         AND {i_profile}
                          AND i.status IN {SETTLED_SQL}) AS revenue,
                      (SELECT COALESCE(SUM((SELECT COALESCE(SUM(p.amount),0) FROM invoice_payments p
                                             WHERE p.invoice_id = i.id)),0) FROM invoices i
                        WHERE COALESCE(i.distributor_id, i.cashier_id) = u.id
+                         AND {i_profile}
                          AND i.status IN {SETTLED_SQL}) AS collected,
                      (SELECT COALESCE(SUM(i.total),0) FROM invoices i
                        WHERE COALESCE(i.distributor_id, i.cashier_id) = u.id
+                         AND {i_profile}
                          AND i.payment_mode = 'cash' AND i.status IN {SETTLED_SQL}) AS cash_total,
                      (SELECT COALESCE(SUM(i.total),0) FROM invoices i
                        WHERE COALESCE(i.distributor_id, i.cashier_id) = u.id
+                         AND {i_profile}
                          AND i.payment_mode = 'upi'
                          AND i.razorpay_qr_code_id IS NULL AND i.status IN {SETTLED_SQL}) AS upi_total,
                      (SELECT COALESCE(SUM(i.total),0) FROM invoices i
                        WHERE COALESCE(i.distributor_id, i.cashier_id) = u.id
+                         AND {i_profile}
                          AND i.razorpay_qr_code_id IS NOT NULL
                          AND i.status IN {SETTLED_SQL}) AS razorpay_total,
                      (SELECT COALESCE(SUM(i.total),0) FROM invoices i
                        WHERE COALESCE(i.distributor_id, i.cashier_id) = u.id
+                         AND {i_profile}
                          AND i.payment_mode = 'ledger' AND i.status IN {SETTLED_SQL}) AS ledger_total,
                      (SELECT COALESCE(SUM(ii.qty),0)
                         FROM invoice_items ii JOIN invoices i ON i.id = ii.invoice_id
                        WHERE COALESCE(i.distributor_id, i.cashier_id) = u.id
+                         AND {i_profile}
                          AND i.status IN {SETTLED_SQL}) AS books_sold,
                      (SELECT MAX(i.created_at) FROM invoices i
                        WHERE COALESCE(i.distributor_id, i.cashier_id) = u.id
+                         AND {i_profile}
                          AND i.status IN {SETTLED_SQL}) AS last_sale
               FROM users u
               LEFT JOIN locations l ON l.id = u.zone_id
@@ -1255,6 +1321,9 @@ def distributor_details(user_id: int, db=Depends(get_db), user=Depends(require_r
     owner = "(distributor_id = ? OR (distributor_id IS NULL AND cashier_id = ?))"
     owner_i2 = "(i2.distributor_id = ? OR (i2.distributor_id IS NULL AND i2.cashier_id = ?))"
     owner_params = (user_id, user_id)
+    summary_profile = profile_condition(db, "invoices.profile")
+    list_profile = profile_condition(db, "i.profile")
+    i2_profile = profile_condition(db, "i2.profile")
 
     summary = db.execute(
         f"""SELECT COUNT(*) AS invoice_count,
@@ -1270,10 +1339,12 @@ def distributor_details(user_id: int, db=Depends(get_db), user=Depends(require_r
                   COALESCE((SELECT SUM(ii.qty) FROM invoice_items ii
                               JOIN invoices i2 ON i2.id = ii.invoice_id
                              WHERE {owner_i2}
+                               AND {i2_profile}
                                AND i2.status IN {SETTLED_SQL}),0) AS books_sold,
                   MAX(created_at) AS last_sale
            FROM invoices
            WHERE {owner}
+             AND {summary_profile}
              AND status IN {SETTLED_SQL}""",
         owner_params + owner_params,
     ).fetchone()
@@ -1290,6 +1361,7 @@ def distributor_details(user_id: int, db=Depends(get_db), user=Depends(require_r
                   (SELECT COALESCE(SUM(ii.qty),0) FROM invoice_items ii WHERE ii.invoice_id = i.id) AS books_qty
            FROM invoices i JOIN locations l ON l.id = i.location_id
            WHERE {owner}
+             AND {list_profile}
            ORDER BY i.id DESC""",
         owner_params,
     ).fetchall()
@@ -1344,8 +1416,8 @@ def transfers_report(db=Depends(get_db), user=Depends(require_roles("super_admin
         scope_params = list(ids) + list(ids)
     sql = """SELECT status, COUNT(*) AS n
              FROM transfers
-             WHERE {}
-             GROUP BY status""".format(scope_sql)
+             WHERE {} AND {}
+             GROUP BY status""".format(scope_sql, profile_condition(db, "transfers.profile"))
     return [dict(r) for r in db.execute(sql, scope_params).fetchall()]
 
 
@@ -1370,7 +1442,10 @@ def transfer_status_details(status: str, db=Depends(get_db), user=Depends(requir
            LEFT JOIN transfer_items ti ON ti.transfer_id = t.id
            LEFT JOIN books b ON b.id = ti.book_id
            WHERE t.status = ? AND {}
-           ORDER BY t.requested_at DESC, t.id DESC, b.title""".format(scope_sql),
+             AND {}
+           ORDER BY t.requested_at DESC, t.id DESC, b.title""".format(
+               scope_sql, profile_condition(db, "t.profile")
+           ),
         [status] + scope_params,
     ).fetchall()
     transfers_by_id = {}
@@ -1425,8 +1500,10 @@ def returns_report(db=Depends(get_db), user=Depends(require_roles("super_admin",
     sql = """SELECT r.status, COUNT(*) AS n, COALESCE(SUM(ri.qty),0) AS units
              FROM returns r
              LEFT JOIN return_items ri ON ri.return_id = r.id
-             WHERE r.location_id IN ({})
-             GROUP BY r.status""".format(",".join("?" * len(ids)))
+             WHERE r.location_id IN ({}) AND {}
+             GROUP BY r.status""".format(
+        ",".join("?" * len(ids)), profile_condition(db, "r.profile")
+    )
     return [dict(r) for r in db.execute(sql, list(ids)).fetchall()]
 
 
