@@ -83,6 +83,10 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
             for row in pos.list_invoices(db=self.db, user=self.zone_leader)
         }
         self.assertEqual(listed[own["invoice_number"]]["cash_remittable"], 40)
+        # The bill knows which zone leader can hand its cash over, so the
+        # invoice screen can open Payment In straight from the bill.
+        self.assertEqual(listed[own["invoice_number"]]["zone_id"], 2)
+        self.assertEqual(listed[own["invoice_number"]]["zone_admin_id"], 2)
 
         rows = {
             row["invoice_number"]: row
@@ -192,6 +196,17 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
 
         self.assertEqual(raised.exception.status_code, 403)
 
+    def test_handover_zone_follows_nested_locations(self):
+        from app.services.scope import zone_for_location
+
+        self.db.execute(
+            """INSERT INTO locations (id, code, name, type, parent_id)
+               VALUES (5, 'ZONE-A-STORE', 'Zone A Store', 'store', 2)"""
+        )
+        self.assertEqual(zone_for_location(self.db, 5), 2)
+        self.assertEqual(zone_for_location(self.db, 2), 2)
+        self.assertIsNone(zone_for_location(self.db, 1))
+
     def test_temple_collected_cash_is_not_due_to_the_zone(self):
         from app.routers import payments, pos
 
@@ -219,6 +234,10 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
 
         own = self.bill(self.zone_leader, distributor_id=2, amount_received=100)
         number = own["invoice_number"]
+
+        invoice = pos.get_invoice(own["invoice_id"], db=self.db, user=self.super_admin)
+        self.assertEqual(invoice["cash_remittable"], 100)
+        self.assertEqual(invoice["zone_admin_id"], 2)
 
         preview = payments.preview_payment(
             payments.PaymentPreviewIn(user_id=2, receipt_numbers=[number]),

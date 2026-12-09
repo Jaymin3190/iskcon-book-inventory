@@ -3274,6 +3274,30 @@ function canReceiveInvoicePayment(inv) {
   return Number(inv.balance_due || 0) > 0;
 }
 
+function canHandOverCash(inv) {
+  // Cash the zone team collected from a customer stays with the zone until it
+  // is handed over in Payment In. That handover is a different step from
+  // collecting a customer due, so the bill needs its own action.
+  if (!hasAnyRole('super_admin', 'zone_admin', 'temple')) return false;
+  if (invoiceStatusLabel(inv) !== 'Due to zone') return false;
+  return Number(inv.cash_remittable || 0) > 0;
+}
+
+async function invoiceHandover(invoiceId) {
+  let inv;
+  try { inv = await api('/api/pos/invoices/' + invoiceId); }
+  catch (e) { toast(e.message, 'error'); return; }
+  if (!(Number(inv.cash_remittable || 0) > 0)) {
+    toast('No cash from this bill is with the zone any more', 'error');
+    return;
+  }
+  if (inv.zone_admin_id == null) {
+    toast('No active zone leader for this zone. Activate one in Users first.', 'error');
+    return;
+  }
+  paymentForm(inv.zone_admin_id, inv.invoice_number);
+}
+
 async function invoiceList() {
   const rows = await api('/api/pos/invoices');
   const canDeleteAny = hasAnyRole('super_admin', 'zone_admin');
@@ -3281,14 +3305,14 @@ async function invoiceList() {
     ${hasAnyRole('super_admin', 'zone_admin') ? `<div class="toolbar" style="margin-top:0;margin-bottom:10px">
       <button class="primary" onclick="invoiceBulkCollect()">Collect from distributor / leader</button>
     </div>` : ''}
-    <p class="hint">Super admins see every bill. Zone admins see bills for their own zone only. Distributors see bills credited to them. &ldquo;Due to zone&rdquo; means cash collected by the zone team is still with them; it becomes Settled after a Payment In handover.</p>
+    <p class="hint">Super admins see every bill. Zone admins see bills for their own zone only. Distributors see bills credited to them. &ldquo;Due to zone&rdquo; means cash collected by the zone team is still with them; use Hand over cash on the bill (or Payments &rarr; Payment In) to record the handover, after which it becomes Settled. Receive payment is only for money a customer still owes.</p>
     <div id="invoiceHistoryTable" class="table-scroll"><table class="sortable-table">
       <tr><th>Invoice</th><th>Date</th><th>Billed by</th><th>Location</th><th>Bill area</th><th>Customer</th><th>Payment</th><th>Status</th><th>Total</th><th>Received</th><th>Due</th><th data-sort="off">Actions</th></tr>
       ${rows.map(i => `<tr class="clickable-row" onclick="rowOpen(event, 'invoiceDetail', ${i.id})">
         <td>${esc(i.invoice_number)}</td><td>${esc(formatAuditTime(i.created_at))}</td><td>${esc(i.cashier_name || '—')}</td><td>${esc(i.location_name)}</td>
         <td>${esc(i.area_name || '—')}</td>
         <td>${esc(i.customer_name || '')}</td><td>${esc(i.razorpay_qr_code_id ? 'RAZORPAY' : i.payment_mode.toUpperCase())}</td><td><span class="badge ${esc(invoiceStatusClass(i))}">${esc(invoiceStatusLabel(i))}</span></td><td>&#8377;${Number(i.total).toFixed(2)}</td><td>&#8377;${Number(i.amount_paid || 0).toFixed(2)}</td><td>${Number(i.balance_due || 0) > 0 ? `<strong>&#8377;${Number(i.balance_due).toFixed(2)}</strong>` : '&#8377;0.00'}</td>
-        <td>${['paid', 'partial', 'unpaid'].includes(i.status) ? `<button class="action" onclick="downloadInvoicePdf(${i.id})">PDF</button>` : ''}${canEditInvoice(i) ? `<button class="action" onclick="invoiceEdit(${i.id})">Edit</button>` : ''}${canReceiveInvoicePayment(i) ? `<button class="action" onclick="invoiceReceivePayment(${i.id})">Receive payment</button>` : ''}${i.status === 'pending' ? `<button class="action" onclick="checkInvoicePayment(${i.id})">Check payment</button>` : ''}${(i.status !== 'pending' || hasRole('super_admin')) && (canDeleteAny || (state.user.role !== 'distributor' && i.cashier_id === state.user.id)) ? `<button class="danger" onclick="event.stopPropagation(); invoiceDelete(${i.id})">Delete</button>` : ''}</td>
+        <td>${['paid', 'partial', 'unpaid'].includes(i.status) ? `<button class="action" onclick="downloadInvoicePdf(${i.id})">PDF</button>` : ''}${canHandOverCash(i) ? `<button class="action" onclick="event.stopPropagation(); invoiceHandover(${i.id})">Hand over cash</button>` : ''}${canEditInvoice(i) ? `<button class="action" onclick="invoiceEdit(${i.id})">Edit</button>` : ''}${canReceiveInvoicePayment(i) ? `<button class="action" onclick="invoiceReceivePayment(${i.id})">Receive payment</button>` : ''}${i.status === 'pending' ? `<button class="action" onclick="checkInvoicePayment(${i.id})">Check payment</button>` : ''}${(i.status !== 'pending' || hasRole('super_admin')) && (canDeleteAny || (state.user.role !== 'distributor' && i.cashier_id === state.user.id)) ? `<button class="danger" onclick="event.stopPropagation(); invoiceDelete(${i.id})">Delete</button>` : ''}</td>
       </tr>`).join('') || '<tr><td colspan="12" class="hint">No invoices yet.</td></tr>'}
     </table></div>`);
 }
@@ -3348,6 +3372,7 @@ async function invoiceDetail(invoiceId) {
       ${settled ? `<button class="action" onclick="downloadInvoicePdf(${inv.id})">PDF</button>` : ''}
       ${settled ? `<button class="action" onclick="shareInvoice(${inv.id})">Share</button>` : ''}
       ${hasRole('super_admin') && settled ? `<button class="action" onclick="invoiceAssignDistributor(${inv.id})">Assign distributor</button>` : ''}
+      ${canHandOverCash(inv) ? `<button class="primary" onclick="invoiceHandover(${inv.id})">Hand over cash</button>` : ''}
       ${canEditInvoice(inv) ? `<button class="action" onclick="invoiceEdit(${inv.id})">Edit</button>` : ''}
       ${canReceiveInvoicePayment(inv) ? `<button class="primary" onclick="invoiceReceivePayment(${inv.id})">Receive payment</button>` : ''}
       ${inv.status === 'pending' ? `<button class="action" onclick="checkInvoicePayment(${inv.id})">Check payment</button>` : ''}
@@ -4156,7 +4181,7 @@ async function bankSaveUpiSettlement() {
   }
 }
 
-async function paymentForm(zoneUserId = null) {
+async function paymentForm(zoneUserId = null, pickReceipt = null) {
   let users;
   try { users = await api('/api/payments/zone-admins'); }
   catch (e) { toast(e.message, 'error'); return; }
@@ -4197,6 +4222,15 @@ async function paymentForm(zoneUserId = null) {
     <div class="form-row"><label>Note (optional)</label><input id="payNote" placeholder="e.g. Counted by the temple treasurer"></div>
     <div class="toolbar"><button class="primary" onclick="paymentSubmit()">${selfOnly ? 'Record handover' : 'Confirm payment'} &amp; generate receipt</button><button class="action" onclick="closeModal()">Cancel</button></div>`);
   await paymentPendingLoad();
+  if (pickReceipt) {
+    const row = (state.payPendingRows || []).find(r => r.invoice_number === pickReceipt);
+    if (row) {
+      state.payPendingPicked.add(row.invoice_number);
+      paymentPendingRender();
+    } else {
+      toast(`Bill ${pickReceipt} is not pending cash for that zone leader`, 'error');
+    }
+  }
 }
 
 async function paymentPendingLoad() {

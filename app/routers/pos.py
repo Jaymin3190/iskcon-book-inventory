@@ -25,7 +25,11 @@ from ..services.razorpay import (
     is_configured as razorpay_is_configured,
 )
 from ..services.razorpay_settlement import expire_pending_invoice
-from ..services.scope import invoice_location_ids, location_ids
+from ..services.scope import (
+    invoice_location_ids,
+    location_ids,
+    zone_for_location,
+)
 from ..services.timezone import format_ist_date
 
 router = APIRouter(prefix="/api/pos", tags=["pos"])
@@ -107,6 +111,34 @@ def decorate_invoice(data):
     data["amount_paid"] = paid
     data["balance_due"] = max(0, round(total - paid, 2))
     return data
+
+
+def attach_handover_zone(db, rows):
+    """Add the zone and zone leader that can hand a bill's cash over.
+
+    A bill marked Due to zone can then open Payment In already targeted at the
+    right zone leader and receipt, so the status always has a next step.
+    """
+    zone_cache = {}
+    admin_cache = {}
+    for row in rows:
+        location_id = row["location_id"]
+        if location_id not in zone_cache:
+            zone_cache[location_id] = zone_for_location(db, location_id)
+        zone_id = zone_cache[location_id]
+        if zone_id not in admin_cache:
+            admin = None
+            if zone_id:
+                admin = db.execute(
+                    """SELECT id FROM users
+                        WHERE role = 'zone_admin' AND is_active = 1 AND zone_id = ?
+                        ORDER BY id LIMIT 1""",
+                    (zone_id,),
+                ).fetchone()
+            admin_cache[zone_id] = admin["id"] if admin else None
+        row["zone_id"] = zone_id
+        row["zone_admin_id"] = admin_cache[zone_id]
+    return rows
 
 
 def invoice_creation_result(db, inv, duplicate=False):
@@ -228,7 +260,8 @@ def list_invoices(db=Depends(get_db), user=Depends(require_roles("super_admin", 
         sql += " AND (i.cashier_id = ? OR i.distributor_id = ?)"
         params.extend([user["id"], user["id"]])
     sql += " ORDER BY i.id DESC"
-    return [decorate_invoice(dict(r)) for r in db.execute(sql, params).fetchall()]
+    rows = [decorate_invoice(dict(r)) for r in db.execute(sql, params).fetchall()]
+    return attach_handover_zone(db, rows)
 
 
 @router.get("/invoices/export")
@@ -581,6 +614,7 @@ def get_invoice(invoice_id: int, db=Depends(get_db), user=Depends(require_roles(
         (invoice_id,),
     ).fetchall()
     data = decorate_invoice(dict(inv))
+    attach_handover_zone(db, [data])
     data["items"] = [dict(r) for r in items]
     if user["role"] == "distributor":
         for item in data["items"]:

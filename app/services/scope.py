@@ -115,6 +115,27 @@ def zone_of(db, location_id):
     return row["parent_id"] if row else None
 
 
+def zone_for_location(db, location_id):
+    """The zone a location belongs to, however deeply it is nested.
+
+    A bill can be rung at a zone itself or at a counter beneath it, so the zone
+    is found by walking up the parents until the first zone is reached.
+    """
+    if not location_id:
+        return None
+    row = db.execute(
+        """WITH RECURSIVE ancestors(id, parent_id, type, depth) AS (
+               SELECT id, parent_id, type, 0 FROM locations WHERE id = ?
+               UNION ALL
+               SELECT l.id, l.parent_id, l.type, a.depth + 1
+                 FROM locations l JOIN ancestors a ON l.id = a.parent_id
+           )
+           SELECT id FROM ancestors WHERE type = 'zone' ORDER BY depth LIMIT 1""",
+        (location_id,),
+    ).fetchone()
+    return row["id"] if row else None
+
+
 def in_zone(db, location_id, zone_id) -> bool:
     if not zone_id:
         return False
