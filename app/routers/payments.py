@@ -91,9 +91,8 @@ def _zone_cash_rows(db, zone_user):
     placeholders = ",".join("?" * len(ids))
     return db.execute(
         f"""SELECT i.id, i.invoice_number, i.created_at, i.total, i.status, i.payment_mode,
-                   i.cashier_id, l.name AS location_name,
+                   i.cashier_id, i.distributor_id, l.name AS location_name,
                    u.name AS cashier_name, u.role AS cashier_role,
-                   u.zone_id AS cashier_zone_id,
                    COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
                               WHERE p.invoice_id = i.id),0) AS amount_paid,
                    COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
@@ -138,10 +137,12 @@ def _cash_item(row):
 
 
 def _receipt_error(row, zone_id):
-    if row["cashier_role"] not in ("zone_admin", "distributor"):
+    zone_team = row["cashier_role"] in ("zone_admin", "distributor") or row["distributor_id"] is not None
+    if not zone_team:
         return "was billed by the temple, not by the zone team"
-    if row["cashier_zone_id"] != zone_id:
-        return "belongs to another zone"
+    # The zone is taken from the bill's location (the rows are already limited
+    # to this zone), not from the cashier. An old bill must stay handover-able
+    # even after its cashier is moved to another zone or deactivated.
     remittable = round(float(row["cash_collected"] or 0) - float(row["cash_remitted"] or 0), 2)
     if remittable <= 0:
         if float(row["cash_collected"] or 0) > 0:
@@ -270,7 +271,7 @@ def item_remittable(row):
 
 def _submission_detail(db, payment_id: int):
     row = db.execute(
-        """SELECT cs.*, z.name AS zone_name, z.code AS zone_code,
+        f"""SELECT cs.*, z.name AS zone_name, z.code AS zone_code,
                   u.name AS zone_admin_name, u.username AS zone_admin_username,
                   r.name AS recorded_by_name, r.username AS recorded_by_username
              FROM cash_submissions cs
@@ -283,7 +284,7 @@ def _submission_detail(db, payment_id: int):
     if not row:
         return None
     items = db.execute(
-        """SELECT csi.invoice_number, csi.amount, i.created_at, i.total AS invoice_total,
+        f"""SELECT csi.invoice_number, csi.amount, i.created_at, i.total AS invoice_total,
                   COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
                              WHERE p.invoice_id = i.id),0) AS amount_paid,
                   l.name AS location_name,
@@ -415,7 +416,11 @@ def pending_summary(db=Depends(get_db), user=Depends(require_roles("temple", "su
         cash_remitted = 0.0
         online_received = 0.0
         for row in rows:
-            if row["cashier_role"] not in ("zone_admin", "distributor"):
+            zone_team = (
+                row["cashier_role"] in ("zone_admin", "distributor")
+                or row["distributor_id"] is not None
+            )
+            if not zone_team:
                 continue
             if row["status"] in ("pending", "failed"):
                 continue

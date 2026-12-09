@@ -3219,14 +3219,11 @@ function isDistributorBill(inv) {
 
 function invoiceStatusLabel(inv, forceDistributor = false) {
   const distributorBill = forceDistributor || isDistributorBill(inv);
-  // A bill rung at a zone or store belongs to the zone team: the cash sits
-  // with the zone until a Payment In hands it to the temple. Only a sale at the
-  // temple/godown (a warehouse location) is "Paid" straight away. The cashier
-  // role is checked too, because older bills may have been rung before zone
-  // leaders had their own role.
-  const zoneTeamBill = distributorBill
-    || inv.cashier_role === 'zone_admin'
-    || (inv.location_type && inv.location_type !== 'warehouse');
+  // Only money billed by the zone team (zone leaders and distributors) is
+  // handed over to the temple later. A bill rung by the temple or a super admin
+  // is a temple counter sale: the temple already has the money, so it stays
+  // Paid even when it was rung at a zone location.
+  const zoneTeamBill = distributorBill || inv.cashier_role === 'zone_admin';
   const credit = distributorBill && String(inv.payment_mode || '').toLowerCase() === 'ledger';
   // Cash collected by the zone team stays due until it reaches the temple in a
   // Payment In. Online payments go straight to the temple and settle at billing.

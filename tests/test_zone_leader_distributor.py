@@ -192,6 +192,38 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
 
         self.assertEqual(raised.exception.status_code, 403)
 
+    def test_bill_rung_by_temple_for_a_distributor_can_be_handed_over(self):
+        from app.routers import payments
+
+        # The super admin bills a zone sale in the leader's name, so the cashier
+        # is the temple while the money belongs to the leader's zone.
+        assigned = self.bill(self.super_admin, distributor_id=2, amount_received=100)
+        number = assigned["invoice_number"]
+
+        preview = payments.preview_payment(
+            payments.PaymentPreviewIn(user_id=2, receipt_numbers=[number]),
+            db=self.db,
+            user=self.super_admin,
+        )
+        self.assertEqual(preview["errors"], [])
+        self.assertEqual(preview["total"], 100)
+
+        result = payments.create_payment(
+            payments.PaymentIn(user_id=2, receipt_numbers=[number]),
+            db=self.db,
+            user=self.super_admin,
+        )
+        self.assertEqual(result["amount"], 100)
+        self.assertEqual([item["invoice_number"] for item in result["items"]], [number])
+
+        remaining = payments.preview_payment(
+            payments.PaymentPreviewIn(user_id=2, receipt_numbers=[number]),
+            db=self.db,
+            user=self.super_admin,
+        )
+        self.assertEqual(remaining["count"], 0)
+        self.assertIn("already been handed over", " ".join(remaining["errors"]))
+
 
 if __name__ == "__main__":
     unittest.main()
