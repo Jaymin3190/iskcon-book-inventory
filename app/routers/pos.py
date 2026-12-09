@@ -108,6 +108,7 @@ def invoice_creation_result(db, inv, duplicate=False):
     """The response shape used both for a new bill and an idempotent retry."""
     total = round(float(inv["total"] or 0), 2)
     paid = paid_total(db, inv["id"])
+    payment_summary = invoice_payment_summary(db, inv["id"])
     return {
         "invoice_id": inv["id"],
         "invoice_number": inv["invoice_number"],
@@ -116,6 +117,7 @@ def invoice_creation_result(db, inv, duplicate=False):
         "discount": round(float(inv["discount"] or 0), 2),
         "amount_paid": paid,
         "balance_due": max(0, round(total - paid, 2)),
+        "cash_remittable": payment_summary["cash_remittable"],
         "status": inv["status"],
         "payment_mode": "razorpay" if inv["razorpay_qr_code_id"] else inv["payment_mode"],
         "distributor_id": inv["distributor_id"],
@@ -206,7 +208,11 @@ def list_invoices(db=Depends(get_db), user=Depends(require_roles("super_admin", 
                     u.name AS cashier_name, u.role AS cashier_role,
                     d.name AS distributor_name,
                     COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
-                               WHERE p.invoice_id = i.id),0) AS amount_paid
+                               WHERE p.invoice_id = i.id),0) AS amount_paid,
+                    COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
+                               WHERE p.invoice_id = i.id AND p.method = 'cash'),0)
+                    - COALESCE((SELECT SUM(c.amount) FROM cash_submission_items c
+                                 WHERE c.invoice_id = i.id),0) AS cash_remittable
              FROM invoices i
              JOIN locations l ON l.id = i.location_id
              LEFT JOIN users u ON u.id = i.cashier_id

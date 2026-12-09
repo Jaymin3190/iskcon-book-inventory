@@ -1189,6 +1189,10 @@ def zone_invoices(zone_id: int, db=Depends(get_db), user=Depends(require_roles("
                     i.payment_ref, i.status, i.total, i.distributor_id,
                     COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
                                WHERE p.invoice_id = i.id),0) AS amount_paid,
+                    COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
+                               WHERE p.invoice_id = i.id AND p.method = 'cash'),0)
+                    - COALESCE((SELECT SUM(c.amount) FROM cash_submission_items c
+                                 WHERE c.invoice_id = i.id),0) AS cash_remittable,
                     l.name AS location_name,
                     u.name AS cashier_name, u.username AS cashier_username,
                     u.role AS cashier_role,
@@ -1356,6 +1360,10 @@ def distributor_details(user_id: int, db=Depends(get_db), user=Depends(require_r
                   i.payment_ref, i.status, i.subtotal, i.discount, i.total,
                   COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
                              WHERE p.invoice_id = i.id),0) AS amount_paid,
+                  COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
+                             WHERE p.invoice_id = i.id AND p.method = 'cash'),0)
+                  - COALESCE((SELECT SUM(c.amount) FROM cash_submission_items c
+                               WHERE c.invoice_id = i.id),0) AS cash_remittable,
                   l.name AS location_name,
                   (SELECT COUNT(*) FROM invoice_items ii WHERE ii.invoice_id = i.id) AS line_count,
                   (SELECT COALESCE(SUM(ii.qty),0) FROM invoice_items ii WHERE ii.invoice_id = i.id) AS books_qty

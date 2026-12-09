@@ -76,7 +76,13 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
         assigned = self.bill(self.super_admin, distributor_id=2)
         # The leader can also bill themselves as the distributor and collect cash.
         own = self.bill(self.zone_leader, distributor_id=2, amount_received=40)
+        self.assertEqual(own["cash_remittable"], 40)
         walk_in = self.bill(self.zone_leader)
+        listed = {
+            row["invoice_number"]: row
+            for row in pos.list_invoices(db=self.db, user=self.zone_leader)
+        }
+        self.assertEqual(listed[own["invoice_number"]]["cash_remittable"], 40)
 
         rows = {
             row["invoice_number"]: row
@@ -121,6 +127,13 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
         self.assertEqual(zones[2]["distributor_count"], 2)
         # Zone B's leader has no distributor bills, so they are not counted.
         self.assertEqual(zones[3]["distributor_count"], 0)
+
+    def test_self_billed_online_payment_is_not_due_to_zone(self):
+        online = self.bill(self.zone_leader, distributor_id=2, payment_mode="upi")
+
+        self.assertEqual(online["status"], "paid")
+        self.assertEqual(online["cash_remittable"], 0)
+        self.assertEqual(online["balance_due"], 0)
 
     def test_zone_leader_can_hold_a_credit_bill(self):
         result = self.bill(self.zone_leader, distributor_id=2, payment_mode="ledger")

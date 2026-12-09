@@ -994,7 +994,7 @@ async function zoneDetails(zoneId) {
       <td>${esc(i.cashier_name || '—')}<span class="cart-book-barcode">${esc(i.cashier_username || '')}</span></td>
       <td>${esc(i.customer_name || '—')}<span class="cart-book-barcode">${esc(i.customer_phone || '')}</span></td>
       <td>${esc(i.payment_mode.toUpperCase())}${i.payment_ref ? `<span class="cart-book-barcode">${esc(i.payment_ref)}</span>` : ''}</td>
-      <td><span class="badge ${esc(i.status)}">${esc(invoiceStatusLabel(i))}</span></td>
+      <td><span class="badge ${esc(invoiceStatusClass(i))}">${esc(invoiceStatusLabel(i))}</span></td>
       <td>${i.books_qty}</td>
       <td>&#8377;${Number(i.total).toFixed(2)}</td>
       <td>&#8377;${Number(i.amount_paid || 0).toFixed(2)}</td>
@@ -1094,7 +1094,7 @@ async function distributorDetails(userId, zoneId, warehouseId = null) {
       <td>${esc(formatAuditTime(i.created_at))}</td>
       <td>${esc(i.customer_name || '—')}<span class="cart-book-barcode">${esc(i.customer_phone || '')}</span></td>
       <td>${esc(i.payment_mode.toUpperCase())}${i.payment_ref ? `<span class="cart-book-barcode">${esc(i.payment_ref)}</span>` : ''}</td>
-      <td><span class="badge ${esc(i.status)}">${esc(invoiceStatusLabel(i, true))}</span></td>
+      <td><span class="badge ${esc(invoiceStatusClass(i, true))}">${esc(invoiceStatusLabel(i, true))}</span></td>
       <td>${i.books_qty}</td>
       <td>&#8377;${Number(i.total).toFixed(2)}</td>
       <td>&#8377;${Number(i.amount_paid || 0).toFixed(2)}</td>
@@ -3142,14 +3142,31 @@ function isDistributorBill(inv) {
 function invoiceStatusLabel(inv, forceDistributor = false) {
   const distributorBill = forceDistributor || isDistributorBill(inv);
   const credit = distributorBill && String(inv.payment_mode || '').toLowerCase() === 'ledger';
-  if (inv.status === 'paid') return distributorBill ? 'Settled' : 'Paid';
-  if (inv.status === 'partial') return distributorBill ? 'Part settled' : 'Part paid';
+  // Cash the zone collected from a distributor remains due to the zone until it
+  // reaches the temple in a Payment In. Online payments go straight to the
+  // temple and settle at billing.
+  const cashHeld = distributorBill && Number(inv.cash_remittable || 0) > 0;
+  if (cashHeld) return 'Due to zone';
+  if (inv.status === 'paid') {
+    if (!distributorBill) return 'Paid';
+    return 'Settled';
+  }
+  if (inv.status === 'partial') {
+    if (!distributorBill) return 'Part paid';
+    return 'Part settled';
+  }
   if (inv.status === 'unpaid') {
     if (credit) return 'Credit';
     return distributorBill ? 'Due to zone' : 'Unpaid';
   }
   if (inv.status === 'pending') return 'Awaiting Razorpay';
   if (inv.status === 'failed') return 'Failed';
+  return inv.status;
+}
+
+function invoiceStatusClass(inv, forceDistributor = false) {
+  const label = invoiceStatusLabel(inv, forceDistributor);
+  if (label === 'Due to zone' || label === 'Credit') return 'unpaid';
   return inv.status;
 }
 
@@ -3188,7 +3205,7 @@ async function invoiceList() {
       ${rows.map(i => `<tr class="clickable-row" onclick="rowOpen(event, 'invoiceDetail', ${i.id})">
         <td>${esc(i.invoice_number)}</td><td>${esc(formatAuditTime(i.created_at))}</td><td>${esc(i.cashier_name || '—')}</td><td>${esc(i.location_name)}</td>
         <td>${esc(i.area_name || '—')}</td>
-        <td>${esc(i.customer_name || '')}</td><td>${esc(i.razorpay_qr_code_id ? 'RAZORPAY' : i.payment_mode.toUpperCase())}</td><td><span class="badge ${esc(i.status)}">${esc(invoiceStatusLabel(i))}</span></td><td>&#8377;${Number(i.total).toFixed(2)}</td><td>&#8377;${Number(i.amount_paid || 0).toFixed(2)}</td><td>${Number(i.balance_due || 0) > 0 ? `<strong>&#8377;${Number(i.balance_due).toFixed(2)}</strong>` : '&#8377;0.00'}</td>
+        <td>${esc(i.customer_name || '')}</td><td>${esc(i.razorpay_qr_code_id ? 'RAZORPAY' : i.payment_mode.toUpperCase())}</td><td><span class="badge ${esc(invoiceStatusClass(i))}">${esc(invoiceStatusLabel(i))}</span></td><td>&#8377;${Number(i.total).toFixed(2)}</td><td>&#8377;${Number(i.amount_paid || 0).toFixed(2)}</td><td>${Number(i.balance_due || 0) > 0 ? `<strong>&#8377;${Number(i.balance_due).toFixed(2)}</strong>` : '&#8377;0.00'}</td>
         <td>${['paid', 'partial', 'unpaid'].includes(i.status) ? `<button class="action" onclick="downloadInvoicePdf(${i.id})">PDF</button>` : ''}${canEditInvoice(i) ? `<button class="action" onclick="invoiceEdit(${i.id})">Edit</button>` : ''}${canReceiveInvoicePayment(i) ? `<button class="action" onclick="invoiceReceivePayment(${i.id})">Receive payment</button>` : ''}${i.status === 'pending' ? `<button class="action" onclick="checkInvoicePayment(${i.id})">Check payment</button>` : ''}${(i.status !== 'pending' || hasRole('super_admin')) && (canDeleteAny || (state.user.role !== 'distributor' && i.cashier_id === state.user.id)) ? `<button class="danger" onclick="event.stopPropagation(); invoiceDelete(${i.id})">Delete</button>` : ''}</td>
       </tr>`).join('') || '<tr><td colspan="12" class="hint">No invoices yet.</td></tr>'}
     </table></div>`);
@@ -3226,7 +3243,7 @@ async function invoiceDetail(invoiceId) {
         : 'Not captured'}</td></tr>
       ${inv.distributor_name ? `<tr><th>Credited distributor / zone leader</th><td>${esc(inv.distributor_name)}</td></tr>` : ''}
       <tr><th>Payment</th><td>${esc(inv.payment_mode.toUpperCase())}${inv.payment_ref ? ' · ' + esc(inv.payment_ref) : ''}</td></tr>
-      <tr><th>Status</th><td><span class="badge ${esc(inv.status)}">${esc(invoiceStatusLabel(inv))}</span></td></tr>
+      <tr><th>Status</th><td><span class="badge ${esc(invoiceStatusClass(inv))}">${esc(invoiceStatusLabel(inv))}</span></td></tr>
       ${inv.handed_over ? '<tr><th>Cash handover</th><td>Included in a payment-in receipt</td></tr>' : ''}
     </table></div>
     <p class="hint">Area details by <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>.</p>
