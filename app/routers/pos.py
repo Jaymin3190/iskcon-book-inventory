@@ -205,6 +205,7 @@ class InvoiceDistributorIn(BaseModel):
 def list_invoices(db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin", "distributor", "temple"))):
     ids = invoice_location_ids(db, user)
     sql = """SELECT i.*, l.code AS location_code, l.name AS location_name,
+                    l.type AS location_type,
                     u.name AS cashier_name, u.role AS cashier_role,
                     d.name AS distributor_name,
                     COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
@@ -544,6 +545,7 @@ def cancel_razorpay_invoice(
 def get_invoice(invoice_id: int, db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin", "distributor", "temple"))):
     inv = db.execute(
         """SELECT i.*, l.code AS location_code, l.name AS location_name,
+                  l.type AS location_type,
                   u.name AS cashier_name, u.role AS cashier_role,
                   d.name AS distributor_name,
                   COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
