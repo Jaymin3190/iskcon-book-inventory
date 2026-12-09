@@ -1095,7 +1095,7 @@ async function zoneDetails(zoneId) {
       ${miniStat('Books left', z.stock_units ?? 0)}
       ${miniStat('Stock value', '&#8377;' + Number(z.stock_value || 0).toFixed(0))}
     </div>
-    <p class="hint">Outstanding is what customers still owe the zone. Pending to temple is cash the zone collected but has not handed over yet &mdash; that is the amount collected from here in Payment In.</p>
+    <p class="hint">Outstanding is what distributors and customers still owe the zone. Pending to temple is cash the zone team has collected but not deposited at the temple &mdash; that is the amount collected in Payment In.</p>
     <h4>Books by title</h4>
     <p class="hint">Received and sold totals are all-time; left is current stock across this zone and its child locations.</p>
     ${renderZoneBookBreakdown(zoneBooks)}
@@ -1194,7 +1194,7 @@ async function distributorDetails(userId, zoneId, warehouseId = null) {
       ${miniStat('Books sold', s.books_sold)}
       ${miniStat('Discount given', '&#8377;' + Number(s.discount || 0).toFixed(2))}
     </div>
-    <p class="hint">Outstanding is what customers still owe this distributor. Pending to temple is cash he collected but has not handed over &mdash; collect it from the zone in Payment In, not from the distributor again.</p>
+    <p class="hint">Outstanding is what this distributor still has to hand over to the zone leader &mdash; use Receive payment to record it. Pending to temple is cash the zone team already holds and has not deposited at the temple &mdash; hand it over in Payment In.</p>
     <h4>Books sold (${data.books.length})</h4>
     <table><tr><th>Book</th><th>Barcode</th><th>Qty</th><th>Revenue</th></tr>${bookRows}</table>
     <h4>Invoices (${data.invoices.length})</h4>
@@ -3225,21 +3225,25 @@ function invoiceStatusLabel(inv, forceDistributor = false) {
   // Paid even when it was rung at a zone location.
   const zoneTeamBill = distributorBill || inv.cashier_role === 'zone_admin';
   const credit = distributorBill && String(inv.payment_mode || '').toLowerCase() === 'ledger';
-  // Cash collected by the zone team stays due until it reaches the temple in a
-  // Payment In. Online payments go straight to the temple and settle at billing.
+  // Three cash positions, each with its own action:
+  //   1. The distributor still owes the zone leader  -> Due to zone
+  //      (Receive payment collects it from the distributor).
+  //   2. The zone team holds the cash and owes it to
+  //      the temple                                   -> Pending to temple
+  //      (Hand over cash records the Payment In).
+  //   3. The temple has the money                    -> Settled / Paid.
   const cashHeld = zoneTeamBill && Number(inv.cash_remittable || 0) > 0;
-  if (cashHeld) return 'Due to zone';
   if (inv.status === 'paid') {
-    if (zoneTeamBill) return 'Settled';
-    return 'Paid';
+    if (cashHeld) return 'Pending to temple';
+    return zoneTeamBill ? 'Settled' : 'Paid';
   }
   if (inv.status === 'partial') {
-    if (!zoneTeamBill) return 'Part paid';
-    return 'Part settled';
+    if (credit) return 'Credit';
+    return distributorBill ? 'Due to zone' : 'Part paid';
   }
   if (inv.status === 'unpaid') {
     if (credit) return 'Credit';
-    return zoneTeamBill ? 'Due to zone' : 'Unpaid';
+    return distributorBill ? 'Due to zone' : 'Unpaid';
   }
   if (inv.status === 'pending') return 'Awaiting Razorpay';
   if (inv.status === 'failed') return 'Failed';
@@ -3249,6 +3253,7 @@ function invoiceStatusLabel(inv, forceDistributor = false) {
 function invoiceStatusClass(inv, forceDistributor = false) {
   const label = invoiceStatusLabel(inv, forceDistributor);
   if (label === 'Due to zone' || label === 'Credit') return 'unpaid';
+  if (label === 'Pending to temple') return 'partial';
   return inv.status;
 }
 
@@ -3276,10 +3281,10 @@ function canReceiveInvoicePayment(inv) {
 
 function canHandOverCash(inv) {
   // Cash the zone team collected from a customer stays with the zone until it
-  // is handed over in Payment In. That handover is a different step from
-  // collecting a customer due, so the bill needs its own action.
+  // is handed over in Payment In. That is the Pending to temple stage; the
+  // distributor's own pending amount is collected with Receive payment.
   if (!hasAnyRole('super_admin', 'zone_admin', 'temple')) return false;
-  if (invoiceStatusLabel(inv) !== 'Due to zone') return false;
+  if (invoiceStatusLabel(inv) !== 'Pending to temple') return false;
   return Number(inv.cash_remittable || 0) > 0;
 }
 
@@ -3305,7 +3310,7 @@ async function invoiceList() {
     ${hasAnyRole('super_admin', 'zone_admin') ? `<div class="toolbar" style="margin-top:0;margin-bottom:10px">
       <button class="primary" onclick="invoiceBulkCollect()">Collect from distributor / leader</button>
     </div>` : ''}
-    <p class="hint">Super admins see every bill. Zone admins see bills for their own zone only. Distributors see bills credited to them. &ldquo;Due to zone&rdquo; means cash collected by the zone team is still with them; use Hand over cash on the bill (or Payments &rarr; Payment In) to record the handover, after which it becomes Settled. Receive payment is only for money a customer still owes.</p>
+    <p class="hint">Super admins see every bill. Zone admins see bills for their own zone only. Distributors see bills credited to them. &ldquo;Due to zone&rdquo; means the distributor still has to hand the cash to the zone leader &mdash; collect it with Receive payment. &ldquo;Pending to temple&rdquo; means the zone team holds the cash and has to deposit it &mdash; use Hand over cash (or Payments &rarr; Payment In). Once the temple has the money the bill is Settled.</p>
     <div id="invoiceHistoryTable" class="table-scroll"><table class="sortable-table">
       <tr><th>Invoice</th><th>Date</th><th>Billed by</th><th>Location</th><th>Bill area</th><th>Customer</th><th>Payment</th><th>Status</th><th>Total</th><th>Received</th><th>Due</th><th data-sort="off">Actions</th></tr>
       ${rows.map(i => `<tr class="clickable-row" onclick="rowOpen(event, 'invoiceDetail', ${i.id})">
@@ -3351,7 +3356,7 @@ async function invoiceDetail(invoiceId) {
       ${inv.distributor_name ? `<tr><th>Credited distributor / zone leader</th><td>${esc(inv.distributor_name)}</td></tr>` : ''}
       <tr><th>Payment</th><td>${esc(inv.payment_mode.toUpperCase())}${inv.payment_ref ? ' · ' + esc(inv.payment_ref) : ''}</td></tr>
       <tr><th>Status</th><td><span class="badge ${esc(invoiceStatusClass(inv))}">${esc(invoiceStatusLabel(inv))}</span></td></tr>
-      ${zoneCash > 0 ? `<tr><th>Cash with zone</th><td>&#8377;${zoneCash.toFixed(2)} collected by the zone team &middot; hand it over in Payments &rarr; Payment In</td></tr>` : ''}
+      ${zoneCash > 0 ? `<tr><th>Pending to temple</th><td>&#8377;${zoneCash.toFixed(2)} of cash collected by the zone team is still with them &middot; use Hand over cash to record the deposit</td></tr>` : ''}
       ${inv.handed_over ? '<tr><th>Cash handover</th><td>Included in a payment-in receipt</td></tr>' : ''}
     </table></div>
     <p class="hint">Area details by <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>.</p>
