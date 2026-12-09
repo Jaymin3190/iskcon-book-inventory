@@ -3219,23 +3219,26 @@ function isDistributorBill(inv) {
 
 function invoiceStatusLabel(inv, forceDistributor = false) {
   const distributorBill = forceDistributor || isDistributorBill(inv);
+  // A zone leader's own counter bill is still zone-team money: the cash sits
+  // with the zone until a Payment In hands it to the temple. Only a temple or
+  // godown counter sale (cashier outside the zone team) is "Paid" straight away.
+  const zoneTeamBill = distributorBill || inv.cashier_role === 'zone_admin';
   const credit = distributorBill && String(inv.payment_mode || '').toLowerCase() === 'ledger';
-  // Cash the zone collected from a distributor remains due to the zone until it
-  // reaches the temple in a Payment In. Online payments go straight to the
-  // temple and settle at billing.
-  const cashHeld = distributorBill && Number(inv.cash_remittable || 0) > 0;
+  // Cash collected by the zone team stays due until it reaches the temple in a
+  // Payment In. Online payments go straight to the temple and settle at billing.
+  const cashHeld = zoneTeamBill && Number(inv.cash_remittable || 0) > 0;
   if (cashHeld) return 'Due to zone';
   if (inv.status === 'paid') {
-    if (!distributorBill) return 'Paid';
-    return 'Settled';
+    if (zoneTeamBill) return 'Settled';
+    return 'Paid';
   }
   if (inv.status === 'partial') {
-    if (!distributorBill) return 'Part paid';
+    if (!zoneTeamBill) return 'Part paid';
     return 'Part settled';
   }
   if (inv.status === 'unpaid') {
     if (credit) return 'Credit';
-    return distributorBill ? 'Due to zone' : 'Unpaid';
+    return zoneTeamBill ? 'Due to zone' : 'Unpaid';
   }
   if (inv.status === 'pending') return 'Awaiting Razorpay';
   if (inv.status === 'failed') return 'Failed';
