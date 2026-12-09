@@ -3281,7 +3281,7 @@ async function invoiceList() {
     ${hasAnyRole('super_admin', 'zone_admin') ? `<div class="toolbar" style="margin-top:0;margin-bottom:10px">
       <button class="primary" onclick="invoiceBulkCollect()">Collect from distributor / leader</button>
     </div>` : ''}
-    <p class="hint">Super admins see every bill. Zone admins see bills for their own zone only. Distributors see bills credited to them.</p>
+    <p class="hint">Super admins see every bill. Zone admins see bills for their own zone only. Distributors see bills credited to them. &ldquo;Due to zone&rdquo; means cash collected by the zone team is still with them; it becomes Settled after a Payment In handover.</p>
     <div id="invoiceHistoryTable" class="table-scroll"><table class="sortable-table">
       <tr><th>Invoice</th><th>Date</th><th>Billed by</th><th>Location</th><th>Bill area</th><th>Customer</th><th>Payment</th><th>Status</th><th>Total</th><th>Received</th><th>Due</th><th data-sort="off">Actions</th></tr>
       ${rows.map(i => `<tr class="clickable-row" onclick="rowOpen(event, 'invoiceDetail', ${i.id})">
@@ -3303,6 +3303,7 @@ async function invoiceDetail(invoiceId) {
   // the click; mobile browsers require that user activation.
   if (settled) fetchInvoicePdf(inv.id).catch(() => {});
   const payments = inv.payments || [];
+  const zoneCash = Math.max(0, Number(inv.cash_remittable || 0));
   const paymentRows = payments.map(p => `<tr>
       <td>${esc(formatAuditTime(p.received_at))}</td>
       <td>${esc(String(p.method || '').toUpperCase())}${p.reference ? ' · ' + esc(p.reference) : ''}</td>
@@ -3326,6 +3327,7 @@ async function invoiceDetail(invoiceId) {
       ${inv.distributor_name ? `<tr><th>Credited distributor / zone leader</th><td>${esc(inv.distributor_name)}</td></tr>` : ''}
       <tr><th>Payment</th><td>${esc(inv.payment_mode.toUpperCase())}${inv.payment_ref ? ' · ' + esc(inv.payment_ref) : ''}</td></tr>
       <tr><th>Status</th><td><span class="badge ${esc(invoiceStatusClass(inv))}">${esc(invoiceStatusLabel(inv))}</span></td></tr>
+      ${zoneCash > 0 ? `<tr><th>Cash with zone</th><td>&#8377;${zoneCash.toFixed(2)} collected by the zone team &middot; hand it over in Payments &rarr; Payment In</td></tr>` : ''}
       ${inv.handed_over ? '<tr><th>Cash handover</th><td>Included in a payment-in receipt</td></tr>' : ''}
     </table></div>
     <p class="hint">Area details by <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>.</p>

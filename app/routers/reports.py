@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from ..auth import has_role, require_roles
 from ..database import get_db
+from ..services.cash import zone_cash_subquery
 from ..services.profile import profile_condition
 from ..services.scope import (
     finance_location_ids,
@@ -61,16 +62,12 @@ def _pending_cash_to_temple(db, zone_id, distributor_id=None):
     row = db.execute(
         f"""SELECT COALESCE(SUM(CASE WHEN paid > remitted
                                    THEN ROUND(paid - remitted, 2) ELSE 0 END),0) AS pending
-              FROM (SELECT COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
-                                      WHERE p.invoice_id = i.id AND p.method = 'cash'),0) AS paid,
+              FROM (SELECT {zone_cash_subquery()} AS paid,
                            COALESCE((SELECT SUM(c.amount) FROM cash_submission_items c
                                       WHERE c.invoice_id = i.id),0) AS remitted
                       FROM invoices i
-                      JOIN users u ON u.id = i.cashier_id
-                     WHERE {' AND '.join(filters)}
-                       AND u.role IN ('zone_admin','distributor')
-                       AND u.zone_id = ?)""",
-        params + [zone_id],
+                     WHERE {' AND '.join(filters)})""",
+        params,
     ).fetchone()
     return round(float(row["pending"] or 0), 2)
 
@@ -1189,8 +1186,7 @@ def zone_invoices(zone_id: int, db=Depends(get_db), user=Depends(require_roles("
                     i.payment_ref, i.status, i.total, i.distributor_id,
                     COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
                                WHERE p.invoice_id = i.id),0) AS amount_paid,
-                    COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
-                               WHERE p.invoice_id = i.id AND p.method = 'cash'),0)
+                    {cash}
                     - COALESCE((SELECT SUM(c.amount) FROM cash_submission_items c
                                  WHERE c.invoice_id = i.id),0) AS cash_remittable,
                     l.name AS location_name,
@@ -1200,9 +1196,11 @@ def zone_invoices(zone_id: int, db=Depends(get_db), user=Depends(require_roles("
              FROM invoices i
              JOIN locations l ON l.id = i.location_id
              LEFT JOIN users u ON u.id = i.cashier_id
-             WHERE i.location_id IN ({}) AND {}
+             WHERE i.location_id IN ({placeholders}) AND {profile}
              ORDER BY i.id DESC""".format(
-        ",".join("?" * len(ids)), profile_condition(db, "i.profile")
+        cash=zone_cash_subquery(),
+        placeholders=",".join("?" * len(ids)),
+        profile=profile_condition(db, "i.profile"),
     )
     rows = []
     for row in db.execute(sql, list(ids)).fetchall():
@@ -1357,8 +1355,7 @@ def _distributor_payload(db, user_id):
                   i.payment_ref, i.status, i.subtotal, i.discount, i.total,
                   COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
                              WHERE p.invoice_id = i.id),0) AS amount_paid,
-                  COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
-                             WHERE p.invoice_id = i.id AND p.method = 'cash'),0)
+                  {zone_cash_subquery()}
                   - COALESCE((SELECT SUM(c.amount) FROM cash_submission_items c
                                WHERE c.invoice_id = i.id),0) AS cash_remittable,
                   l.name AS location_name,

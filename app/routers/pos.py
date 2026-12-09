@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from ..auth import require_roles
 from ..database import get_db
 from ..services.audit import log_audit
+from ..services.cash import zone_cash_subquery
 from ..services.geocoding import reverse_geocode
 from ..services.invoice_pdf import build_invoice_pdf
 from ..services.ledger import check_available, move_stock
@@ -74,11 +75,15 @@ def paid_total(db, invoice_id) -> float:
 
 def invoice_payment_summary(db, invoice_id):
     paid = paid_total(db, invoice_id)
+    row = db.execute("SELECT cashier_id FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
+    cashier_id = row["cashier_id"] if row else None
     cash = db.execute(
-        """SELECT COALESCE(SUM(amount),0) AS collected
-             FROM invoice_payments
-            WHERE invoice_id = ? AND method = 'cash'""",
-        (invoice_id,),
+        """SELECT COALESCE(SUM(p.amount),0) AS collected
+             FROM invoice_payments p
+             JOIN users rp ON rp.id = COALESCE(p.received_by, ?)
+            WHERE p.invoice_id = ? AND p.method = 'cash'
+              AND rp.role IN ('zone_admin','distributor')""",
+        (cashier_id, invoice_id),
     ).fetchone()["collected"]
     remitted = db.execute(
         """SELECT COALESCE(SUM(amount),0) AS remitted
@@ -204,20 +209,20 @@ class InvoiceDistributorIn(BaseModel):
 @router.get("/invoices")
 def list_invoices(db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin", "distributor", "temple"))):
     ids = invoice_location_ids(db, user)
-    sql = """SELECT i.*, l.code AS location_code, l.name AS location_name,
+    placeholders = ",".join("?" * len(ids))
+    sql = f"""SELECT i.*, l.code AS location_code, l.name AS location_name,
                     u.name AS cashier_name, u.role AS cashier_role,
                     d.name AS distributor_name,
                     COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
                                WHERE p.invoice_id = i.id),0) AS amount_paid,
-                    COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
-                               WHERE p.invoice_id = i.id AND p.method = 'cash'),0)
+                    {zone_cash_subquery()}
                     - COALESCE((SELECT SUM(c.amount) FROM cash_submission_items c
                                  WHERE c.invoice_id = i.id),0) AS cash_remittable
              FROM invoices i
              JOIN locations l ON l.id = i.location_id
              LEFT JOIN users u ON u.id = i.cashier_id
              LEFT JOIN users d ON d.id = i.distributor_id
-             WHERE i.location_id IN ({}) AND i.profile = ?""".format(",".join("?" * len(ids)))
+             WHERE i.location_id IN ({placeholders}) AND i.profile = ?"""
     params = list(ids) + [get_active_profile(db)]
     if user["role"] == "distributor":
         sql += " AND (i.cashier_id = ? OR i.distributor_id = ?)"

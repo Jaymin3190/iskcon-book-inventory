@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from ..auth import require_roles
 from ..database import get_db
 from ..services.audit import log_audit
+from ..services.cash import zone_cash_subquery
 from ..services.profile import profile_condition
 from ..services.scope import payment_zone_ids, zone_location_ids
 from ..services.timezone import format_ist_datetime
@@ -95,8 +96,7 @@ def _zone_cash_rows(db, zone_user):
                    u.name AS cashier_name, u.role AS cashier_role,
                    COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
                               WHERE p.invoice_id = i.id),0) AS amount_paid,
-                   COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
-                              WHERE p.invoice_id = i.id AND p.method = 'cash'),0) AS cash_collected,
+                   {zone_cash_subquery()} AS cash_collected,
                    COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
                               WHERE p.invoice_id = i.id AND p.method != 'cash'),0) AS online_collected,
                    COALESCE((SELECT SUM(c.amount) FROM cash_submission_items c

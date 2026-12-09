@@ -192,13 +192,33 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
 
         self.assertEqual(raised.exception.status_code, 403)
 
-    def test_bill_rung_by_temple_for_a_distributor_can_be_handed_over(self):
-        from app.routers import payments
+    def test_temple_collected_cash_is_not_due_to_the_zone(self):
+        from app.routers import payments, pos
 
-        # The super admin bills a zone sale in the leader's name, so the cashier
-        # is the temple while the money belongs to the leader's zone.
+        # The super admin took the cash at the counter, so the temple already
+        # has it even though the bill is attributed to the leader.
         assigned = self.bill(self.super_admin, distributor_id=2, amount_received=100)
         number = assigned["invoice_number"]
+
+        invoice = pos.get_invoice(
+            assigned["invoice_id"], db=self.db, user=self.super_admin
+        )
+        self.assertEqual(invoice["cash_remittable"], 0)
+        self.assertEqual(invoice["balance_due"], 0)
+
+        preview = payments.preview_payment(
+            payments.PaymentPreviewIn(user_id=2, receipt_numbers=[number]),
+            db=self.db,
+            user=self.super_admin,
+        )
+        self.assertEqual(preview["count"], 0)
+        self.assertIn("has no cash collected yet", " ".join(preview["errors"]))
+
+    def test_zone_collected_cash_can_be_handed_over(self):
+        from app.routers import payments
+
+        own = self.bill(self.zone_leader, distributor_id=2, amount_received=100)
+        number = own["invoice_number"]
 
         preview = payments.preview_payment(
             payments.PaymentPreviewIn(user_id=2, receipt_numbers=[number]),
