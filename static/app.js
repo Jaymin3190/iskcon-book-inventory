@@ -57,7 +57,7 @@ function endSubmit(key, buttonId) {
 }
 
 const TABS = [
-  { id: 'dashboard', label: 'Dashboard', roles: ['super_admin', 'zone_admin', 'temple'] },
+  { id: 'dashboard', label: 'Dashboard', roles: ['super_admin', 'zone_admin', 'distributor', 'temple'] },
   { id: 'books', label: 'Books', roles: ['super_admin', 'zone_admin', 'temple'] },
   { id: 'stock', label: 'Stock', roles: ['super_admin', 'zone_admin', 'distributor', 'temple'] },
   { id: 'transfers', label: 'Transfers', roles: ['super_admin', 'zone_admin', 'temple'] },
@@ -661,6 +661,7 @@ async function pageScanStrip(onScan, placeholder = 'Scan barcode / ISBN, press E
 }
 
 async function dashboard() {
+  if (hasRole('distributor')) return distributorDashboard();
   const canViewZones = hasAnyRole('super_admin', 'zone_admin');
   const [stock, sales, tf, zones, dailyZones, godownOverview] = await Promise.all([
     api('/api/reports/stock-summary'), api('/api/reports/sales'), api('/api/reports/transfers'),
@@ -743,6 +744,83 @@ async function dashboard() {
         ${tf.map(t => `<tr class="summary-clickable-row" data-status="${esc(t.status)}" onclick="showTransferStatusDetails(this.dataset.status)" title="Click to view transfers and books"><td><span class="badge ${esc(t.status)}">${esc(t.status)}</span></td><td>${t.n}</td></tr>`).join('')}
       </table>
     </div>`;
+}
+
+async function distributorDashboard() {
+  let data;
+  try {
+    data = await api('/api/reports/my-sales');
+  } catch (e) {
+    document.getElementById('content').innerHTML =
+      '<div class="card"><p class="hint">Could not load your sales.</p></div>';
+    toast(e.message, 'error');
+    return;
+  }
+  const s = data.summary || {};
+  const books = data.books || [];
+  const invoices = data.invoices || [];
+  const copies = books.reduce((sum, b) => sum + Number(b.qty || 0), 0);
+  const bookValue = books.reduce((sum, b) => sum + Number(b.revenue || 0), 0);
+  const bookRows = books.map(b => `<tr>
+      <td>${esc(b.title)}</td>
+      <td>${esc(b.barcode)}</td>
+      <td>${b.qty}</td>
+      <td>&#8377;${Number(b.revenue || 0).toFixed(2)}</td>
+    </tr>`).join('') || '<tr><td colspan="4" class="hint">You have not sold any books yet.</td></tr>';
+  const invoiceRows = invoices.map(i => `<tr class="clickable-row" onclick="rowOpen(event, 'invoiceDetail', ${i.id})">
+      <td>${esc(i.invoice_number)}</td>
+      <td>${esc(formatAuditTime(i.created_at))}</td>
+      <td>${esc(i.customer_name || '—')}</td>
+      <td>${esc(String(i.payment_mode || '').toUpperCase())}</td>
+      <td><span class="badge ${esc(invoiceStatusClass(i, true))}">${esc(invoiceStatusLabel(i, true))}</span></td>
+      <td>${Number(i.books_qty || 0)}</td>
+      <td>&#8377;${Number(i.total || 0).toFixed(2)}</td>
+      <td>&#8377;${Number(i.amount_paid || 0).toFixed(2)}</td>
+      <td>${Number(i.balance_due || 0) > 0 ? `<strong>&#8377;${Number(i.balance_due).toFixed(2)}</strong>` : '&#8377;0.00'}</td>
+    </tr>`).join('') || '<tr><td colspan="9" class="hint">No bills yet.</td></tr>';
+  document.getElementById('content').innerHTML = `
+    <div class="stats">
+      <div class="stat"><div class="num">${copies}</div><div class="lbl">Books sold (all time)</div></div>
+      <div class="stat"><div class="num">&#8377;${Number(s.revenue || 0).toFixed(0)}</div><div class="lbl">Sales revenue</div></div>
+      <div class="stat"><div class="num">&#8377;${Number(s.collected || 0).toFixed(0)}</div><div class="lbl">Collected from customers</div></div>
+      <div class="stat"><div class="num">&#8377;${Number(s.outstanding || 0).toFixed(0)}</div><div class="lbl">Customer dues</div></div>
+      <div class="stat"><div class="num">&#8377;${Number(s.pending_to_temple || 0).toFixed(0)}</div><div class="lbl">Cash to hand over</div></div>
+      <div class="stat"><div class="num">${Number(s.invoice_count || 0)}</div><div class="lbl">Bills</div></div>
+    </div>
+    <div class="card">
+      <h2>Books sold till date</h2>
+      <p class="hint">Every copy on bills credited to you, across all time. Revenue is the price charged on those bills.</p>
+      <div class="table-scroll"><table class="sortable-table">
+        <tr><th>Book</th><th>Barcode</th><th>Copies sold</th><th>Revenue</th></tr>
+        ${bookRows}
+        ${books.length ? `<tr><th>Total</th><th></th><th>${copies}</th><th>&#8377;${bookValue.toFixed(2)}</th></tr>` : ''}
+      </table></div>
+      ${books.length ? '<div class="toolbar"><button class="action" onclick="exportMyBooksSold()">Export books sold (CSV)</button></div>' : ''}
+    </div>
+    <div class="card">
+      <h2>Your bills</h2>
+      <p class="hint">Bills you rang or that are credited to you. Select a bill to see its items and payments.</p>
+      <div class="table-scroll"><table class="sortable-table">
+        <tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Payment</th><th>Status</th><th>Books</th><th>Total</th><th>Received</th><th>Due</th></tr>
+        ${invoiceRows}
+      </table></div>
+    </div>`;
+}
+
+async function exportMyBooksSold() {
+  try {
+    const data = await api('/api/reports/my-sales');
+    const books = data.books || [];
+    if (!books.length) { toast('No data available to export', 'error'); return; }
+    downloadCsv(
+      `iskcon-jamnagar-books-sold-${new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })}.csv`,
+      [['title', 'Book'], ['barcode', 'Barcode'], ['qty', 'Copies sold'], ['revenue', 'Revenue']],
+      books,
+    );
+    toast(`Exported ${books.length} book record${books.length === 1 ? '' : 's'}`, 'success');
+  } catch (e) {
+    toast(e.message, 'error');
+  }
 }
 
 function formatDailyZoneDate(value) {

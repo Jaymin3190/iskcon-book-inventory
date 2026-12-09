@@ -9,6 +9,7 @@ from app.routers.reports import (
     distributor_sales_report,
     distributors_report,
     godown_overview,
+    my_sales,
     sales_by_book,
     stock_summary,
     stock_summary_books,
@@ -137,9 +138,25 @@ class ReportDetailsTests(unittest.TestCase):
         self.db.commit()
         self.zone_admin = {"role": "zone_admin", "zone_id": 2}
         self.super_admin = {"role": "super_admin", "zone_id": None}
+        self.distributor = {"id": 1, "role": "distributor", "zone_id": 2}
 
     def tearDown(self):
         self.db.close()
+
+    def test_my_sales_returns_only_the_signed_in_distributors_books(self):
+        data = my_sales(db=self.db, user=self.distributor)
+
+        self.assertEqual(data["distributor"]["id"], 1)
+        self.assertEqual(data["summary"]["invoice_count"], 2)
+        self.assertEqual(data["summary"]["books_sold"], 11)
+        self.assertEqual(
+            [(book["title"], book["qty"]) for book in data["books"]],
+            [("Book A", 11)],
+        )
+        self.assertEqual(
+            [invoice["invoice_number"] for invoice in data["invoices"]],
+            ["INV-GODOWN", "INV-A"],
+        )
 
     def test_stock_details_include_books_with_zero_stock(self):
         details = stock_summary_books(2, db=self.db, user=self.zone_admin)

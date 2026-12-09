@@ -1303,8 +1303,7 @@ def distributors_report(zone_id: int = None, db=Depends(get_db), user=Depends(re
     return rows
 
 
-@router.get("/api/reports/distributors/{user_id}")
-def distributor_details(user_id: int, db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin"))):
+def _distributor_payload(db, user_id):
     row = db.execute(
         """SELECT u.id, u.name, u.username, u.role, u.is_active, u.zone_id, u.created_at,
                   z.name AS zone_name
@@ -1316,8 +1315,6 @@ def distributor_details(user_id: int, db=Depends(get_db), user=Depends(require_r
         raise HTTPException(404, "User not found")
     if row["role"] not in ("distributor", "zone_admin"):
         raise HTTPException(400, "Selected user is not a distributor or zone leader")
-    if not has_role(user, "super_admin") and row["zone_id"] != user["zone_id"]:
-        raise HTTPException(403, "Forbidden")
 
     # A bill credited to someone else keeps that attribution. Otherwise the
     # cashier who rang it owns it: a zone leader may also distribute books, so
@@ -1382,6 +1379,7 @@ def distributor_details(user_id: int, db=Depends(get_db), user=Depends(require_r
            JOIN invoices i ON i.id = ii.invoice_id
            JOIN books b ON b.id = ii.book_id
            WHERE {owner}
+             AND {list_profile}
              AND i.status IN {SETTLED_SQL}
            GROUP BY b.id ORDER BY revenue DESC""",
         owner_params,
@@ -1409,6 +1407,24 @@ def distributor_details(user_id: int, db=Depends(get_db), user=Depends(require_r
         "invoices": invoice_rows,
         "books": [dict(r) for r in books],
     }
+
+
+@router.get("/api/reports/distributors/{user_id}")
+def distributor_details(user_id: int, db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin"))):
+    row = db.execute(
+        "SELECT zone_id FROM users WHERE id = ?", (user_id,)
+    ).fetchone()
+    if not row:
+        raise HTTPException(404, "User not found")
+    if not has_role(user, "super_admin") and row["zone_id"] != user["zone_id"]:
+        raise HTTPException(403, "Forbidden")
+    return _distributor_payload(db, user_id)
+
+
+@router.get("/api/reports/my-sales")
+def my_sales(db=Depends(get_db), user=Depends(require_roles("distributor"))):
+    """All-time sales and books sold for the signed-in distributor."""
+    return _distributor_payload(db, user["id"])
 
 
 @router.get("/api/reports/transfers")
