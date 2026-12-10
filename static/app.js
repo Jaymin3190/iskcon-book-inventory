@@ -3922,7 +3922,6 @@ async function payments() {
   const total = rows.reduce((a, r) => a + Number(r.amount || 0), 0);
   const pendingTotal = pendingZones.reduce((a, z) => a + Number(z.amount || 0), 0);
   const onlineTotal = pendingZones.reduce((a, z) => a + Number(z.online_received || 0), 0);
-  const templeTotal = pendingZones.reduce((a, z) => a + Number(z.temple_received || 0), 0);
   const cashCollectedTotal = pendingZones.reduce((a, z) => a + Number(z.cash_collected || 0), 0);
   const handedOverTotal = pendingZones.reduce((a, z) => a + Number(z.cash_remitted || 0), 0);
   const collectedTotal = pendingZones.reduce((a, z) => a + Number(z.total_collected || 0), 0);
@@ -3943,22 +3942,23 @@ async function payments() {
     </div>
     ${summarySide ? `<div class="card">
       <h2>${templeSide ? 'Collect from zones' : 'Your zone cash tally'}</h2>
-      <p class="hint">Tally ${templeSide ? 'each zone' : 'your zone'}: cash collected = handed over + pending cash. Received at temple is cash on a zone bill that the temple took directly at billing, so there is nothing to collect for it. Online received is UPI, card and Razorpay money that reached the temple account directly. ${templeSide ? 'Pending cash is what the temple still has to collect from the zone leader.' : 'Pending cash is what you still have to hand over to the temple.'}</p>
+      <p class="hint">Tally ${templeSide ? 'each zone' : 'your zone'}: cash collected = handed over + pending cash. Online received is UPI, card and Razorpay money that reached the temple account directly.${templeSide ? ' The Godown row is cash the temple took at billing on a zone bill, so it is already with the temple and nothing is pending.' : ''} ${templeSide ? 'Pending cash is what the temple still has to collect from the zone leader.' : 'Pending cash is what you still have to hand over to the temple.'}</p>
       ${pendingZones.length ? `<div class="table-scroll"><table class="tally-table">
-        <tr><th>Zone</th><th>Cash collected</th><th>Handed over</th><th>Pending cash</th><th>Received at temple</th><th>Online received</th><th>Total collected</th><th></th></tr>
+        <tr><th>Zone</th><th>Cash collected</th><th>Handed over</th><th>Pending cash</th><th>Online received</th><th>Total collected</th><th></th></tr>
         ${pendingZones.map(z => `<tr>
-          <td>${esc(z.zone_name)}<span class="cart-book-barcode">${z.zone_admins.length
+          <td>${esc(z.zone_name)}<span class="cart-book-barcode">${z.godown
+            ? 'Cash received directly at the temple'
+            : z.zone_admins.length
             ? esc(z.zone_admins.map(a => a.name).join(', '))
             : 'No active zone leader'}</span></td>
           <td>${money(z.cash_collected)}</td>
           <td>${money(z.cash_remitted)}</td>
           <td>${Number(z.amount) > 0 ? `<strong>${money(z.amount)}</strong>` : money(0)}</td>
-          <td>${money(z.temple_received)}</td>
           <td>${money(z.online_received)}</td>
           <td>${money(z.total_collected)}</td>
-          <td>${tallyAction(z)}</td>
+          <td>${z.godown ? '' : tallyAction(z)}</td>
         </tr>`).join('')}
-        <tr class="report-total-row"><td class="hint">Total</td><td>${money(cashCollectedTotal)}</td><td>${money(handedOverTotal)}</td><td><strong>${money(pendingTotal)}</strong></td><td>${money(templeTotal)}</td><td>${money(onlineTotal)}</td><td>${money(collectedTotal)}</td><td></td></tr>
+        <tr class="report-total-row"><td class="hint">Total</td><td>${money(cashCollectedTotal)}</td><td>${money(handedOverTotal)}</td><td><strong>${money(pendingTotal)}</strong></td><td>${money(onlineTotal)}</td><td>${money(collectedTotal)}</td><td></td></tr>
       </table></div>` : '<p class="hint">No zone collections recorded yet.</p>'}
     </div>` : ''}
     <div class="card">

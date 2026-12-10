@@ -98,10 +98,6 @@ def _zone_cash_rows(db, zone_user):
                               WHERE p.invoice_id = i.id),0) AS amount_paid,
                    {zone_cash_subquery()} AS cash_collected,
                    COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
-                              JOIN users rp ON rp.id = COALESCE(p.received_by, i.cashier_id)
-                             WHERE p.invoice_id = i.id AND p.method = 'cash'
-                               AND rp.role IN ('temple','super_admin')),0) AS temple_collected,
-                   COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
                               WHERE p.invoice_id = i.id AND p.method != 'cash'),0) AS online_collected,
                    COALESCE((SELECT SUM(c.amount) FROM cash_submission_items c
                               WHERE c.invoice_id = i.id),0) AS cash_remitted
@@ -374,6 +370,60 @@ def pending_receipts(user_id: int, db=Depends(get_db), user=Depends(require_role
     return _pending_items(db, zone_user["zone_id"])
 
 
+def _godown_row(db, user):
+    """Cash the temple or a super admin took at billing on a zone bill.
+
+    The money is already with the temple, so it is not pending to collect, but
+    it still belongs in the zone tally. It is shown as the Godown's own row so
+    the existing columns stay unchanged.
+    """
+    if user["role"] not in ("super_admin", "temple"):
+        return None
+    godown = db.execute(
+        """SELECT id, name, code FROM locations
+            WHERE type = 'warehouse' AND parent_id IS NULL
+            ORDER BY id LIMIT 1"""
+    ).fetchone()
+    if not godown:
+        return None
+
+    ids = {godown["id"]}
+    for zone_id in payment_zone_ids(db, user):
+        ids |= zone_location_ids(db, zone_id)
+    placeholders = ",".join("?" * len(ids))
+    row = db.execute(
+        f"""SELECT COALESCE(SUM((SELECT SUM(p.amount) FROM invoice_payments p
+                                  JOIN users rp ON rp.id = COALESCE(p.received_by, i.cashier_id)
+                                 WHERE p.invoice_id = i.id AND p.method = 'cash'
+                                   AND rp.role IN ('temple','super_admin'))),0) AS amount
+              FROM invoices i
+              LEFT JOIN users cu ON cu.id = i.cashier_id
+             WHERE i.location_id IN ({placeholders})
+               AND i.status NOT IN ('pending', 'failed')
+               AND (cu.role IN ('zone_admin','distributor') OR i.distributor_id IS NOT NULL)
+               AND {profile_condition(db, 'i.profile')}""",
+        list(ids),
+    ).fetchone()
+    amount = round(float(row["amount"] or 0), 2)
+    if amount <= 0:
+        return None
+    return {
+        "zone_id": None,
+        "zone_name": godown["name"],
+        "zone_code": godown["code"],
+        "amount": 0,
+        "bills": 0,
+        # The temple took this cash at billing, so it has already reached the
+        # temple: collected and handed over are the same money, nothing pending.
+        "cash_collected": amount,
+        "cash_remitted": amount,
+        "online_received": 0,
+        "total_collected": amount,
+        "zone_admins": [],
+        "godown": True,
+    }
+
+
 @router.get("/pending-summary")
 def pending_summary(db=Depends(get_db), user=Depends(require_roles("temple", "super_admin", "zone_admin"))):
     """How much cash each zone has collected and not yet handed over.
@@ -419,7 +469,6 @@ def pending_summary(db=Depends(get_db), user=Depends(require_roles("temple", "su
         cash_collected = 0.0
         cash_remitted = 0.0
         online_received = 0.0
-        temple_received = 0.0
         for row in rows:
             zone_team = (
                 row["cashier_role"] in ("zone_admin", "distributor")
@@ -432,13 +481,8 @@ def pending_summary(db=Depends(get_db), user=Depends(require_roles("temple", "su
             cash_collected += float(row["cash_collected"] or 0)
             cash_remitted += float(row["cash_remitted"] or 0)
             online_received += float(row["online_collected"] or 0)
-            temple_received += float(row["temple_collected"] or 0)
         cash_collected = round(cash_collected, 2)
-        # Cash the temple took at billing on a zone bill is already at the
-        # temple, so it is not pending to collect. It still belongs in the tally
-        # so the zone's sales and cash are fully accounted for.
-        temple_received = round(temple_received, 2)
-        if cash_collected <= 0 and online_received <= 0 and temple_received <= 0:
+        if cash_collected <= 0 and online_received <= 0:
             continue
         summary.append({
             "zone_id": zone["id"],
@@ -448,11 +492,15 @@ def pending_summary(db=Depends(get_db), user=Depends(require_roles("temple", "su
             "bills": len(pending),
             "cash_collected": cash_collected,
             "cash_remitted": round(cash_remitted, 2),
-            "temple_received": temple_received,
             "online_received": round(online_received, 2),
-            "total_collected": round(cash_collected + online_received + temple_received, 2),
+            "total_collected": round(cash_collected + online_received, 2),
             "zone_admins": admins_by_zone.get(zone["id"], []),
+            "godown": False,
         })
+
+    godown = _godown_row(db, user)
+    if godown:
+        summary.append(godown)
     return summary
 
 
