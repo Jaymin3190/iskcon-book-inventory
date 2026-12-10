@@ -76,13 +76,17 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
         assigned = self.bill(self.super_admin, distributor_id=2)
         # The leader can also bill themselves as the distributor and collect cash.
         own = self.bill(self.zone_leader, distributor_id=2, amount_received=40)
-        self.assertEqual(own["cash_remittable"], 40)
+        # The customer's cash is with the distributor (the leader acting as
+        # one), so it is Due to zone until the leader records receiving it.
+        self.assertEqual(own["cash_remittable"], 0)
+        self.assertEqual(own["distributor_cash"], 40)
         walk_in = self.bill(self.zone_leader)
         listed = {
             row["invoice_number"]: row
             for row in pos.list_invoices(db=self.db, user=self.zone_leader)
         }
-        self.assertEqual(listed[own["invoice_number"]]["cash_remittable"], 40)
+        self.assertEqual(listed[own["invoice_number"]]["cash_remittable"], 0)
+        self.assertEqual(listed[own["invoice_number"]]["distributor_cash"], 40)
         # The bill knows which zone leader can hand its cash over, so the
         # invoice screen can open Payment In straight from the bill.
         self.assertEqual(listed[own["invoice_number"]]["zone_id"], 2)
@@ -110,12 +114,16 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
         self.assertIn(2, distributors)
         self.assertEqual(distributors[2]["books_sold"], 3)
         self.assertEqual(distributors[2]["revenue"], 300)
-        self.assertEqual(distributors[2]["pending_to_temple"], 140)
+        # The leader's own distributor bill is still due to the zone; only the
+        # walk-in bill he rang himself counts as cash already with the zone.
+        self.assertEqual(distributors[2]["due_to_zone"], 40)
+        self.assertEqual(distributors[2]["pending_to_temple"], 100)
 
         details = distributor_details(2, db=self.db, user=self.super_admin)
         self.assertEqual(details["summary"]["invoice_count"], 3)
         self.assertEqual(details["summary"]["books_sold"], 3)
-        self.assertEqual(details["summary"]["pending_to_temple"], 140)
+        self.assertEqual(details["summary"]["due_to_zone"], 40)
+        self.assertEqual(details["summary"]["pending_to_temple"], 100)
         detail_numbers = {invoice["invoice_number"] for invoice in details["invoices"]}
         self.assertEqual(
             detail_numbers,
@@ -247,8 +255,29 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
         number = own["invoice_number"]
 
         invoice = pos.get_invoice(own["invoice_id"], db=self.db, user=self.super_admin)
-        self.assertEqual(invoice["cash_remittable"], 100)
+        # The leader billed as the distributor, so the cash is due to the zone
+        # first and cannot be handed to the temple yet.
+        self.assertEqual(invoice["cash_remittable"], 0)
+        self.assertEqual(invoice["distributor_cash"], 100)
         self.assertEqual(invoice["zone_admin_id"], 2)
+
+        preview = payments.preview_payment(
+            payments.PaymentPreviewIn(user_id=2, receipt_numbers=[number]),
+            db=self.db,
+            user=self.super_admin,
+        )
+        self.assertEqual(preview["count"], 0)
+        self.assertIn("still with the distributor", " ".join(preview["errors"]))
+
+        received = pos.receive_distributor_cash(
+            own["invoice_id"],
+            pos.DistributorCashIn(amount=100),
+            db=self.db,
+            user=self.super_admin,
+        )
+        self.assertEqual(received["amount"], 100)
+        self.assertEqual(received["distributor_cash"], 0)
+        self.assertEqual(received["cash_remittable"], 100)
 
         preview = payments.preview_payment(
             payments.PaymentPreviewIn(user_id=2, receipt_numbers=[number]),
@@ -273,6 +302,70 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
         )
         self.assertEqual(remaining["count"], 0)
         self.assertIn("already been handed over", " ".join(remaining["errors"]))
+
+    def test_distributor_cash_is_due_to_zone_until_received(self):
+        from app.routers import payments
+
+        distributor = self.db.execute(
+            "SELECT * FROM users WHERE id = 3"
+        ).fetchone()
+        billed = self.bill(distributor, amount_received=100)
+        number = billed["invoice_number"]
+
+        invoice = pos.get_invoice(billed["invoice_id"], db=self.db, user=self.super_admin)
+        self.assertEqual(invoice["distributor_id"], 3)
+        # The distributor collected the customer's cash, so it is due to the
+        # zone and not yet cash the temple can expect from the zone.
+        self.assertEqual(invoice["distributor_cash"], 100)
+        self.assertEqual(invoice["cash_remittable"], 0)
+
+        preview = payments.preview_payment(
+            payments.PaymentPreviewIn(user_id=2, receipt_numbers=[number]),
+            db=self.db,
+            user=self.super_admin,
+        )
+        self.assertEqual(preview["count"], 0)
+        self.assertIn("still with the distributor", " ".join(preview["errors"]))
+
+        received = pos.receive_distributor_cash(
+            billed["invoice_id"],
+            pos.DistributorCashIn(amount=100),
+            db=self.db,
+            user=self.zone_leader,
+        )
+        self.assertEqual(received["cash_remittable"], 100)
+        self.assertEqual(received["distributor_cash"], 0)
+        moved = pos.get_invoice(billed["invoice_id"], db=self.db, user=self.super_admin)
+        self.assertEqual(moved["cash_remittable"], 100)
+        self.assertEqual(moved["distributor_cash"], 0)
+
+        result = payments.create_payment(
+            payments.PaymentIn(user_id=2, receipt_numbers=[number]),
+            db=self.db,
+            user=self.super_admin,
+        )
+        self.assertEqual(result["amount"], 100)
+        settled = pos.get_invoice(billed["invoice_id"], db=self.db, user=self.super_admin)
+        self.assertEqual(settled["cash_remittable"], 0)
+        self.assertEqual(settled["distributor_cash"], 0)
+
+    def test_receiving_more_than_the_distributor_holds_is_rejected(self):
+        from fastapi import HTTPException
+
+        distributor = self.db.execute(
+            "SELECT * FROM users WHERE id = 3"
+        ).fetchone()
+        billed = self.bill(distributor, amount_received=40)
+
+        with self.assertRaises(HTTPException) as raised:
+            pos.receive_distributor_cash(
+                billed["invoice_id"],
+                pos.DistributorCashIn(amount=80),
+                db=self.db,
+                user=self.zone_leader,
+            )
+
+        self.assertEqual(raised.exception.status_code, 400)
 
 
 if __name__ == "__main__":

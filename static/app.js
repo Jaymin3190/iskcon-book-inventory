@@ -681,7 +681,7 @@ async function dashboard() {
       <h2>Zone overview</h2>
       <p class="hint">Books taken counts received transfers (less reversals); books left is current stock in the zone and its child locations. Select a zone for details; Godown-only shows direct warehouse activity.</p>
       <table class="zone-table">
-        <tr><th>Zone</th><th>Books taken</th><th>Books sold</th><th>Books left</th><th>Stock value</th><th>Revenue</th><th>Collected</th><th>Outstanding</th><th>Pending to temple</th><th>Cash</th><th>UPI</th></tr>
+        <tr><th>Zone</th><th>Books taken</th><th>Books sold</th><th>Books left</th><th>Stock value</th><th>Revenue</th><th>Collected</th><th>Outstanding</th><th>Due to zone</th><th>Pending to temple</th><th>Cash</th><th>UPI</th></tr>
         ${zones.map(z => `<tr class="zone-row" onclick="zoneDetails(${z.id})">
           <td><strong>${esc(z.name)}</strong><span class="cart-book-barcode">${esc(z.code)}</span></td>
           <td>${z.books_taken}</td>
@@ -691,10 +691,11 @@ async function dashboard() {
           <td>&#8377;${Number(z.revenue || 0).toFixed(2)}</td>
           <td>&#8377;${Number(z.collected || 0).toFixed(2)}</td>
           <td>${Number(z.outstanding || 0) > 0 ? `<strong>&#8377;${Number(z.outstanding).toFixed(2)}</strong>` : '&#8377;0.00'}</td>
+          <td>${Number(z.due_to_zone || 0) > 0 ? `<strong>&#8377;${Number(z.due_to_zone).toFixed(2)}</strong>` : '&#8377;0.00'}</td>
           <td>${Number(z.pending_cash || 0) > 0 ? `<strong>&#8377;${Number(z.pending_cash).toFixed(2)}</strong>` : '&#8377;0.00'}</td>
           <td>&#8377;${Number(z.cash_total || 0).toFixed(2)}</td>
           <td>&#8377;${Number(z.upi_total || 0).toFixed(2)}</td>
-        </tr>`).join('') || '<tr><td colspan="11" class="hint">No zones found.</td></tr>'}
+        </tr>`).join('') || '<tr><td colspan="12" class="hint">No zones found.</td></tr>'}
         ${godownOverview ? `<tr class="zone-row" onclick="godownDetails(${godownOverview.id})">
           <td><strong>Godown-only</strong><span class="cart-book-barcode">${esc(godownOverview.name)} · direct warehouse activity only</span></td>
           <td>&mdash;</td>
@@ -704,6 +705,7 @@ async function dashboard() {
           <td>&#8377;${Number(godownOverview.revenue || 0).toFixed(2)}</td>
           <td>&#8377;${Number(godownOverview.collected || 0).toFixed(2)}</td>
           <td>${Number(godownOverview.outstanding || 0) > 0 ? `<strong>&#8377;${Number(godownOverview.outstanding).toFixed(2)}</strong>` : '&#8377;0.00'}</td>
+          <td>&#8377;0.00</td>
           <td>&#8377;0.00</td>
           <td>&#8377;${Number(godownOverview.cash_total || 0).toFixed(2)}</td>
           <td>&#8377;${Number(godownOverview.upi_total || 0).toFixed(2)}</td>
@@ -784,7 +786,7 @@ async function distributorDashboard() {
       <div class="stat"><div class="num">&#8377;${Number(s.revenue || 0).toFixed(0)}</div><div class="lbl">Sales revenue</div></div>
       <div class="stat"><div class="num">&#8377;${Number(s.collected || 0).toFixed(0)}</div><div class="lbl">Collected from customers</div></div>
       <div class="stat"><div class="num">&#8377;${Number(s.outstanding || 0).toFixed(0)}</div><div class="lbl">Customer dues</div></div>
-      <div class="stat"><div class="num">&#8377;${Number(s.pending_to_temple || 0).toFixed(0)}</div><div class="lbl">Cash to hand over</div></div>
+      <div class="stat"><div class="num">&#8377;${Number(s.due_to_zone || 0).toFixed(0)}</div><div class="lbl">Due to zone</div></div>
       <div class="stat"><div class="num">${Number(s.invoice_count || 0)}</div><div class="lbl">Bills</div></div>
     </div>
     <div class="card">
@@ -1085,6 +1087,7 @@ async function zoneDetails(zoneId) {
       ${miniStat('Zone revenue', '&#8377;' + Number(z.revenue || 0).toFixed(2))}
       ${miniStat('Collected', '&#8377;' + Number(z.collected || 0).toFixed(2))}
       ${miniStat('Outstanding', '&#8377;' + Number(z.outstanding || 0).toFixed(2))}
+      ${miniStat('Due to zone', '&#8377;' + Number(z.due_to_zone || 0).toFixed(2))}
       ${miniStat('Pending to temple', '&#8377;' + Number(z.pending_cash || 0).toFixed(2))}
       ${miniStat('Cash', '&#8377;' + Number(z.cash_total || 0).toFixed(2))}
       ${miniStat('UPI', '&#8377;' + Number(z.upi_total || 0).toFixed(2))}
@@ -1095,14 +1098,14 @@ async function zoneDetails(zoneId) {
       ${miniStat('Books left', z.stock_units ?? 0)}
       ${miniStat('Stock value', '&#8377;' + Number(z.stock_value || 0).toFixed(0))}
     </div>
-    <p class="hint">Outstanding is what distributors and customers still owe the zone. Pending to temple is cash the zone team has collected but not deposited at the temple &mdash; that is the amount collected in Payment In.</p>
+    <p class="hint">Outstanding is what customers still owe. Due to zone is cash distributors collected and still hold &mdash; receive it with Receive cash. Pending to temple is cash the zone team has collected but not deposited at the temple &mdash; that is the amount collected in Payment In.</p>
     <h4>Books by title</h4>
     <p class="hint">Received and sold totals are all-time; left is current stock across this zone and its child locations.</p>
     ${renderZoneBookBreakdown(zoneBooks)}
     <h4>Distributors / zone leaders</h4>
     <p class="hint">A zone leader is listed even before their first bill. Bills they ring themselves, plus sales credited to them in POS Billing, are tracked here.</p>
     <table>
-      <tr><th>Distributor</th><th>Bills</th><th>Books sold</th><th>Cash</th><th>UPI</th><th>Razorpay</th><th>Credit</th><th>Revenue</th><th>Collected</th><th>Outstanding</th><th>Pending to temple</th><th>Last sale</th><th></th></tr>
+      <tr><th>Distributor</th><th>Bills</th><th>Books sold</th><th>Cash</th><th>UPI</th><th>Razorpay</th><th>Credit</th><th>Revenue</th><th>Collected</th><th>Outstanding</th><th>Due to zone</th><th>Pending to temple</th><th>Last sale</th><th></th></tr>
       ${distributors.map(d => `<tr class="zone-row" onclick="distributorDetails(${d.id}, ${zoneId})">
         <td><strong>${esc(d.name)}</strong>${d.role === 'zone_admin' ? '<span class="badge">zone leader</span>' : ''}<span class="cart-book-barcode">${esc(d.username)}</span></td>
         <td>${d.invoice_count}</td>
@@ -1114,10 +1117,11 @@ async function zoneDetails(zoneId) {
         <td>&#8377;${Number(d.revenue || 0).toFixed(2)}</td>
         <td>&#8377;${Number(d.collected || 0).toFixed(2)}</td>
         <td>${Number(d.outstanding || 0) > 0 ? `<strong>&#8377;${Number(d.outstanding).toFixed(2)}</strong>` : '&#8377;0.00'}</td>
+        <td>${Number(d.due_to_zone || 0) > 0 ? `<strong>&#8377;${Number(d.due_to_zone).toFixed(2)}</strong>` : '&#8377;0.00'}</td>
         <td>${Number(d.pending_to_temple || 0) > 0 ? `<strong>&#8377;${Number(d.pending_to_temple).toFixed(2)}</strong>` : '&#8377;0.00'}</td>
         <td>${d.last_sale ? esc(formatAuditTime(d.last_sale)) : '&mdash;'}</td>
         <td><button class="action" onclick="event.stopPropagation(); distributorDetails(${d.id}, ${zoneId})">Details</button></td>
-      </tr>`).join('') || '<tr><td colspan="13" class="hint">No distributors assigned to this zone.</td></tr>'}
+      </tr>`).join('') || '<tr><td colspan="14" class="hint">No distributors assigned to this zone.</td></tr>'}
     </table>
     <h4>Zone invoices (${invoices.length})</h4>
     <table>
@@ -1177,7 +1181,7 @@ async function distributorDetails(userId, zoneId, warehouseId = null) {
       <td>&#8377;${Number(i.total).toFixed(2)}</td>
       <td>&#8377;${Number(i.amount_paid || 0).toFixed(2)}</td>
       <td>${Number(i.balance_due || 0) > 0 ? `<strong>&#8377;${Number(i.balance_due).toFixed(2)}</strong>` : '&#8377;0.00'}</td>
-      <td>${['paid', 'partial', 'unpaid'].includes(i.status) ? `<button class="action" onclick="downloadInvoicePdf(${i.id})">PDF</button>` : ''}${hasRole('super_admin') ? `<button class="danger" onclick="${zoneId == null ? `invoiceDelete(${i.id}, 'godown', ${warehouseId})` : `invoiceDelete(${i.id}, 'dist', ${userId}, ${zoneId})`}">Delete</button>` : ''}</td>
+      <td>${['paid', 'partial', 'unpaid'].includes(i.status) ? `<button class="action" onclick="downloadInvoicePdf(${i.id})">PDF</button>` : ''}${canReceiveDistributorCash(i) ? `<button class="action" onclick="invoiceReceiveDistributorCash(${i.id})">Receive cash</button>` : ''}${hasRole('super_admin') ? `<button class="danger" onclick="${zoneId == null ? `invoiceDelete(${i.id}, 'godown', ${warehouseId})` : `invoiceDelete(${i.id}, 'dist', ${userId}, ${zoneId})`}">Delete</button>` : ''}</td>
     </tr>`).join('') || '<tr><td colspan="10" class="hint">No invoices yet.</td></tr>';
   openModal(`<h3>${esc(d.name)}</h3>
     <p class="hint">@${esc(d.username)} &middot; ${d.role === 'zone_admin' ? 'Zone leader' : 'Distributor'} &middot; ${esc(d.zone_name || (d.zone_id == null ? 'Godown-only' : '—'))} &middot; ${d.is_active ? 'Active' : 'Inactive'} &middot; Joined ${esc(formatAuditTime(d.created_at))}</p>
@@ -1185,6 +1189,7 @@ async function distributorDetails(userId, zoneId, warehouseId = null) {
       ${miniStat('Total sales', '&#8377;' + Number(s.revenue || 0).toFixed(2))}
       ${miniStat('Collected', '&#8377;' + Number(s.collected || 0).toFixed(2))}
       ${miniStat('Outstanding', '&#8377;' + Number(s.outstanding || 0).toFixed(2))}
+      ${miniStat('Due to zone', '&#8377;' + Number(s.due_to_zone || 0).toFixed(2))}
       ${miniStat('Pending to temple', '&#8377;' + Number(s.pending_to_temple || 0).toFixed(2))}
       ${miniStat('Bills', s.invoice_count)}
       ${miniStat('Cash', '&#8377;' + Number(s.cash_total || 0).toFixed(2))}
@@ -1194,7 +1199,7 @@ async function distributorDetails(userId, zoneId, warehouseId = null) {
       ${miniStat('Books sold', s.books_sold)}
       ${miniStat('Discount given', '&#8377;' + Number(s.discount || 0).toFixed(2))}
     </div>
-    <p class="hint">Outstanding is what this distributor still has to hand over to the zone leader &mdash; use Receive payment to record it. Pending to temple is cash the zone team already holds and has not deposited at the temple &mdash; hand it over in Payment In.</p>
+    <p class="hint">Outstanding is what customers still owe this distributor. Due to zone is cash the distributor has collected but not yet handed to the zone leader &mdash; use Receive cash to record it (use Receive payment for customer dues). Pending to temple is cash the zone team already holds and has not deposited at the temple &mdash; hand it over in Payment In.</p>
     <h4>Books sold (${data.books.length})</h4>
     <table><tr><th>Book</th><th>Barcode</th><th>Qty</th><th>Revenue</th></tr>${bookRows}</table>
     <h4>Invoices (${data.invoices.length})</h4>
@@ -3226,14 +3231,17 @@ function invoiceStatusLabel(inv, forceDistributor = false) {
   const zoneTeamBill = distributorBill || inv.cashier_role === 'zone_admin';
   const credit = distributorBill && String(inv.payment_mode || '').toLowerCase() === 'ledger';
   // Three cash positions, each with its own action:
-  //   1. The distributor still owes the zone leader  -> Due to zone
-  //      (Receive payment collects it from the distributor).
-  //   2. The zone team holds the cash and owes it to
-  //      the temple                                   -> Pending to temple
+  //   1. The distributor still holds the cash he
+  //      collected                         -> Due to zone
+  //      (the zone leader receives it with Receive cash).
+  //   2. The zone leader holds the cash and
+  //      owes it to the temple            -> Pending to temple
   //      (Hand over cash records the Payment In).
-  //   3. The temple has the money                    -> Settled / Paid.
+  //   3. The temple has the money          -> Settled / Paid.
+  const distributorCash = Number(inv.distributor_cash || 0);
   const cashHeld = zoneTeamBill && Number(inv.cash_remittable || 0) > 0;
   if (inv.status === 'paid') {
+    if (distributorCash > 0) return 'Due to zone';
     if (cashHeld) return 'Pending to temple';
     return zoneTeamBill ? 'Settled' : 'Paid';
   }
@@ -3288,6 +3296,57 @@ function canHandOverCash(inv) {
   return Number(inv.cash_remittable || 0) > 0;
 }
 
+function canReceiveDistributorCash(inv) {
+  // The customer already paid the distributor in cash, so the money is with the
+  // distributor until the zone leader records receiving it. That step turns a
+  // Due to zone bill into Pending to temple.
+  if (!hasAnyRole('super_admin', 'zone_admin')) return false;
+  if (!isDistributorBill(inv)) return false;
+  if (!['paid', 'partial', 'unpaid'].includes(inv.status)) return false;
+  if (inv.razorpay_qr_code_id) return false;
+  return Number(inv.distributor_cash || 0) > 0;
+}
+
+async function invoiceReceiveDistributorCash(invoiceId) {
+  let inv;
+  try { inv = await api('/api/pos/invoices/' + invoiceId); }
+  catch (e) { toast(e.message, 'error'); return; }
+  const cash = Math.max(0, Number(inv.distributor_cash || 0));
+  if (!(cash > 0)) {
+    toast('No cash from this bill is with the distributor', 'error');
+    return;
+  }
+  openModal(`<h3>Receive cash from distributor</h3>
+    <p class="hint">${esc(inv.invoice_number)} &middot; ${esc(inv.distributor_name || inv.cashier_name || 'Distributor')}. Record the cash handed to the zone leader. The bill then becomes Pending to temple until it is deposited.</p>
+    <div class="mini-stats">
+      ${miniStat('Cash with distributor', '&#8377;' + cash.toFixed(2))}
+    </div>
+    <div class="form-row"><label>Cash received (&#8377;)</label>
+      <input id="distCashAmount" type="number" min="0.01" step="0.01" max="${cash.toFixed(2)}" value="${cash.toFixed(2)}">
+    </div>
+    <div class="form-row"><label>Note</label>
+      <input id="distCashNote" type="text" placeholder="Optional">
+    </div>
+    <div class="toolbar"><button class="primary" onclick="invoiceReceiveDistributorCashSave(${inv.id})">Record cash received</button><button class="action" onclick="closeModal()">Cancel</button></div>`);
+}
+
+async function invoiceReceiveDistributorCashSave(invoiceId) {
+  const amount = Number(document.getElementById('distCashAmount').value);
+  const note = document.getElementById('distCashNote').value.trim();
+  if (!(amount > 0)) { toast('Enter the cash received', 'error'); return; }
+  try {
+    const res = await api('/api/pos/invoices/' + invoiceId + '/distributor-cash', {
+      method: 'POST',
+      body: { amount, note },
+    });
+    toast(`Received &#8377;${money(res.amount)} from the distributor`, 'success');
+    closeModal();
+    invoiceDetail(invoiceId);
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+}
+
 async function invoiceHandover(invoiceId) {
   let inv;
   try { inv = await api('/api/pos/invoices/' + invoiceId); }
@@ -3310,14 +3369,14 @@ async function invoiceList() {
     ${hasAnyRole('super_admin', 'zone_admin') ? `<div class="toolbar" style="margin-top:0;margin-bottom:10px">
       <button class="primary" onclick="invoiceBulkCollect()">Collect from distributor / leader</button>
     </div>` : ''}
-    <p class="hint">Super admins see every bill. Zone admins see bills for their own zone only. Distributors see bills credited to them. &ldquo;Due to zone&rdquo; means the distributor still has to hand the cash to the zone leader &mdash; collect it with Receive payment. &ldquo;Pending to temple&rdquo; means the zone team holds the cash and has to deposit it &mdash; use Hand over cash (or Payments &rarr; Payment In). Once the temple has the money the bill is Settled.</p>
+    <p class="hint">Super admins see every bill. Zone admins see bills for their own zone only. Distributors see bills credited to them. &ldquo;Due to zone&rdquo; means the distributor still holds the cash &mdash; use Receive cash to record handing it to the zone leader (use Receive payment for customer dues). &ldquo;Pending to temple&rdquo; means the zone team holds the cash and has to deposit it &mdash; use Hand over cash (or Payments &rarr; Payment In). Once the temple has the money the bill is Settled.</p>
     <div id="invoiceHistoryTable" class="table-scroll"><table class="sortable-table">
       <tr><th>Invoice</th><th>Date</th><th>Billed by</th><th>Location</th><th>Bill area</th><th>Customer</th><th>Payment</th><th>Status</th><th>Total</th><th>Received</th><th>Due</th><th data-sort="off">Actions</th></tr>
       ${rows.map(i => `<tr class="clickable-row" onclick="rowOpen(event, 'invoiceDetail', ${i.id})">
         <td>${esc(i.invoice_number)}</td><td>${esc(formatAuditTime(i.created_at))}</td><td>${esc(i.cashier_name || '—')}</td><td>${esc(i.location_name)}</td>
         <td>${esc(i.area_name || '—')}</td>
         <td>${esc(i.customer_name || '')}</td><td>${esc(i.razorpay_qr_code_id ? 'RAZORPAY' : i.payment_mode.toUpperCase())}</td><td><span class="badge ${esc(invoiceStatusClass(i))}">${esc(invoiceStatusLabel(i))}</span></td><td>&#8377;${Number(i.total).toFixed(2)}</td><td>&#8377;${Number(i.amount_paid || 0).toFixed(2)}</td><td>${Number(i.balance_due || 0) > 0 ? `<strong>&#8377;${Number(i.balance_due).toFixed(2)}</strong>` : '&#8377;0.00'}</td>
-        <td>${['paid', 'partial', 'unpaid'].includes(i.status) ? `<button class="action" onclick="downloadInvoicePdf(${i.id})">PDF</button>` : ''}${canHandOverCash(i) ? `<button class="action" onclick="event.stopPropagation(); invoiceHandover(${i.id})">Hand over cash</button>` : ''}${canEditInvoice(i) ? `<button class="action" onclick="invoiceEdit(${i.id})">Edit</button>` : ''}${canReceiveInvoicePayment(i) ? `<button class="action" onclick="invoiceReceivePayment(${i.id})">Receive payment</button>` : ''}${i.status === 'pending' ? `<button class="action" onclick="checkInvoicePayment(${i.id})">Check payment</button>` : ''}${(i.status !== 'pending' || hasRole('super_admin')) && (canDeleteAny || (state.user.role !== 'distributor' && i.cashier_id === state.user.id)) ? `<button class="danger" onclick="event.stopPropagation(); invoiceDelete(${i.id})">Delete</button>` : ''}</td>
+        <td>${['paid', 'partial', 'unpaid'].includes(i.status) ? `<button class="action" onclick="downloadInvoicePdf(${i.id})">PDF</button>` : ''}${canHandOverCash(i) ? `<button class="action" onclick="event.stopPropagation(); invoiceHandover(${i.id})">Hand over cash</button>` : ''}${canReceiveDistributorCash(i) ? `<button class="action" onclick="event.stopPropagation(); invoiceReceiveDistributorCash(${i.id})">Receive cash</button>` : ''}${canEditInvoice(i) ? `<button class="action" onclick="invoiceEdit(${i.id})">Edit</button>` : ''}${canReceiveInvoicePayment(i) ? `<button class="action" onclick="invoiceReceivePayment(${i.id})">Receive payment</button>` : ''}${i.status === 'pending' ? `<button class="action" onclick="checkInvoicePayment(${i.id})">Check payment</button>` : ''}${(i.status !== 'pending' || hasRole('super_admin')) && (canDeleteAny || (state.user.role !== 'distributor' && i.cashier_id === state.user.id)) ? `<button class="danger" onclick="event.stopPropagation(); invoiceDelete(${i.id})">Delete</button>` : ''}</td>
       </tr>`).join('') || '<tr><td colspan="12" class="hint">No invoices yet.</td></tr>'}
     </table></div>`);
 }
@@ -3333,6 +3392,7 @@ async function invoiceDetail(invoiceId) {
   if (settled) fetchInvoicePdf(inv.id).catch(() => {});
   const payments = inv.payments || [];
   const zoneCash = Math.max(0, Number(inv.cash_remittable || 0));
+  const distributorCash = Math.max(0, Number(inv.distributor_cash || 0));
   const paymentRows = payments.map(p => `<tr>
       <td>${esc(formatAuditTime(p.received_at))}</td>
       <td>${esc(String(p.method || '').toUpperCase())}${p.reference ? ' · ' + esc(p.reference) : ''}</td>
@@ -3356,6 +3416,7 @@ async function invoiceDetail(invoiceId) {
       ${inv.distributor_name ? `<tr><th>Credited distributor / zone leader</th><td>${esc(inv.distributor_name)}</td></tr>` : ''}
       <tr><th>Payment</th><td>${esc(inv.payment_mode.toUpperCase())}${inv.payment_ref ? ' · ' + esc(inv.payment_ref) : ''}</td></tr>
       <tr><th>Status</th><td><span class="badge ${esc(invoiceStatusClass(inv))}">${esc(invoiceStatusLabel(inv))}</span></td></tr>
+      ${distributorCash > 0 ? `<tr><th>Due to zone</th><td>&#8377;${distributorCash.toFixed(2)} of cash collected by the distributor is still with them &middot; use Receive cash to record it</td></tr>` : ''}
       ${zoneCash > 0 ? `<tr><th>Pending to temple</th><td>&#8377;${zoneCash.toFixed(2)} of cash collected by the zone team is still with them &middot; use Hand over cash to record the deposit</td></tr>` : ''}
       ${inv.handed_over ? '<tr><th>Cash handover</th><td>Included in a payment-in receipt</td></tr>' : ''}
     </table></div>
@@ -3378,6 +3439,7 @@ async function invoiceDetail(invoiceId) {
       ${settled ? `<button class="action" onclick="shareInvoice(${inv.id})">Share</button>` : ''}
       ${hasRole('super_admin') && settled ? `<button class="action" onclick="invoiceAssignDistributor(${inv.id})">Assign distributor</button>` : ''}
       ${canHandOverCash(inv) ? `<button class="primary" onclick="invoiceHandover(${inv.id})">Hand over cash</button>` : ''}
+      ${canReceiveDistributorCash(inv) ? `<button class="primary" onclick="invoiceReceiveDistributorCash(${inv.id})">Receive cash</button>` : ''}
       ${canEditInvoice(inv) ? `<button class="action" onclick="invoiceEdit(${inv.id})">Edit</button>` : ''}
       ${canReceiveInvoicePayment(inv) ? `<button class="primary" onclick="invoiceReceivePayment(${inv.id})">Receive payment</button>` : ''}
       ${inv.status === 'pending' ? `<button class="action" onclick="checkInvoicePayment(${inv.id})">Check payment</button>` : ''}

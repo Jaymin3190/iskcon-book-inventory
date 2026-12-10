@@ -7,7 +7,7 @@ from .services.profile import PROFILES, PROFILE_TABLES
 
 # Bump this whenever a migration rewrites existing data. A database that is
 # older than this version is backed up before the migration runs.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 BACKUP_KEEP = 5
 
 SCHEMA = """
@@ -219,6 +219,20 @@ CREATE TABLE IF NOT EXISTS invoice_payments (
     note TEXT,
     profile TEXT NOT NULL DEFAULT 'marathon'
 );
+
+CREATE TABLE IF NOT EXISTS distributor_cash_receipts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    invoice_id INTEGER NOT NULL REFERENCES invoices(id),
+    amount NUMERIC NOT NULL CHECK (amount > 0),
+    received_by INTEGER NOT NULL REFERENCES users(id),
+    received_at TEXT NOT NULL DEFAULT (datetime('now')),
+    note TEXT,
+    recorded_by INTEGER NOT NULL REFERENCES users(id),
+    profile TEXT NOT NULL DEFAULT 'marathon'
+);
+
+CREATE INDEX IF NOT EXISTS idx_distributor_cash_receipts_invoice
+    ON distributor_cash_receipts(invoice_id);
 
 CREATE TABLE IF NOT EXISTS cash_submission_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -634,6 +648,7 @@ def _migrate_transfer_numbers(conn):
 # profile that happens to be active when the row is written.
 PROFILE_PARENTS = {
     "invoice_payments": ("invoices", "invoice_id"),
+    "distributor_cash_receipts": ("invoices", "invoice_id"),
     "stock": ("books", "book_id"),
     "stock_movements": ("books", "book_id"),
 }

@@ -5,7 +5,11 @@ from pydantic import BaseModel
 
 from ..auth import has_role, require_roles
 from ..database import get_db
-from ..services.cash import zone_cash_subquery
+from ..services.cash import (
+    distributor_cash_subquery,
+    zone_cash_remittable_subquery,
+    zone_cash_subquery,
+)
 from ..services.profile import profile_condition
 from ..services.scope import (
     finance_location_ids,
@@ -70,6 +74,36 @@ def _pending_cash_to_temple(db, zone_id, distributor_id=None):
         params,
     ).fetchone()
     return round(float(row["pending"] or 0), 2)
+
+
+def _due_to_zone(db, zone_id, distributor_id=None):
+    """Cash the zone's distributors collected from customers but still hold.
+
+    This is the Due to zone stage: the money has left the customer but has not
+    reached the zone leader yet, so it is not part of ``_pending_cash_to_temple``.
+    """
+    if zone_id is None:
+        return 0.0
+    ids = zone_location_ids(db, zone_id)
+    if not ids:
+        return 0.0
+    filters = [
+        "i.location_id IN ({})".format(",".join("?" * len(ids))),
+        profile_condition(db, "i.profile"),
+    ]
+    params = list(ids)
+    if distributor_id is not None:
+        filters.append(
+            "(i.distributor_id = ? OR (i.distributor_id IS NULL AND i.cashier_id = ?))"
+        )
+        params.extend([distributor_id, distributor_id])
+    row = db.execute(
+        f"""SELECT COALESCE(SUM({distributor_cash_subquery()}),0) AS due
+              FROM invoices i
+             WHERE {' AND '.join(filters)}""",
+        params,
+    ).fetchone()
+    return round(float(row["due"] or 0), 2)
 
 
 @router.get("/api/reports/sales")
@@ -1049,6 +1083,7 @@ def zone_overview(db=Depends(get_db), user=Depends(require_roles("super_admin", 
     rows = [dict(r) for r in db.execute(sql, list(ids)).fetchall()]
     for row in rows:
         row["pending_cash"] = _pending_cash_to_temple(db, row["id"])
+        row["due_to_zone"] = _due_to_zone(db, row["id"])
     return rows
 
 
@@ -1186,9 +1221,8 @@ def zone_invoices(zone_id: int, db=Depends(get_db), user=Depends(require_roles("
                     i.payment_ref, i.status, i.total, i.distributor_id,
                     COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
                                WHERE p.invoice_id = i.id),0) AS amount_paid,
-                    {cash}
-                    - COALESCE((SELECT SUM(c.amount) FROM cash_submission_items c
-                                 WHERE c.invoice_id = i.id),0) AS cash_remittable,
+                    {cash} AS cash_remittable,
+                    {distributor_cash} AS distributor_cash,
                     l.name AS location_name,
                     u.name AS cashier_name, u.username AS cashier_username,
                     u.role AS cashier_role,
@@ -1198,7 +1232,8 @@ def zone_invoices(zone_id: int, db=Depends(get_db), user=Depends(require_roles("
              LEFT JOIN users u ON u.id = i.cashier_id
              WHERE i.location_id IN ({placeholders}) AND {profile}
              ORDER BY i.id DESC""".format(
-        cash=zone_cash_subquery(),
+        cash=zone_cash_remittable_subquery(),
+        distributor_cash=distributor_cash_subquery(),
         placeholders=",".join("?" * len(ids)),
         profile=profile_condition(db, "i.profile"),
     )
@@ -1280,6 +1315,11 @@ def distributors_report(zone_id: int = None, db=Depends(get_db), user=Depends(re
                        WHERE COALESCE(i.distributor_id, i.cashier_id) = u.id
                          AND {i_profile}
                          AND i.status IN {SETTLED_SQL}) AS books_sold,
+                     (SELECT COALESCE(SUM({distributor_cash_subquery()}),0)
+                        FROM invoices i
+                       WHERE COALESCE(i.distributor_id, i.cashier_id) = u.id
+                         AND {i_profile}
+                         AND i.status IN {SETTLED_SQL}) AS due_to_zone,
                      (SELECT MAX(i.created_at) FROM invoices i
                        WHERE COALESCE(i.distributor_id, i.cashier_id) = u.id
                          AND {i_profile}
@@ -1355,9 +1395,8 @@ def _distributor_payload(db, user_id):
                   i.payment_ref, i.status, i.subtotal, i.discount, i.total,
                   COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
                              WHERE p.invoice_id = i.id),0) AS amount_paid,
-                  {zone_cash_subquery()}
-                  - COALESCE((SELECT SUM(c.amount) FROM cash_submission_items c
-                               WHERE c.invoice_id = i.id),0) AS cash_remittable,
+                  {zone_cash_remittable_subquery()} AS cash_remittable,
+                  {distributor_cash_subquery()} AS distributor_cash,
                   l.name AS location_name,
                   (SELECT COUNT(*) FROM invoice_items ii WHERE ii.invoice_id = i.id) AS line_count,
                   (SELECT COALESCE(SUM(ii.qty),0) FROM invoice_items ii WHERE ii.invoice_id = i.id) AS books_qty
@@ -1389,6 +1428,9 @@ def _distributor_payload(db, user_id):
     )
     summary_data["pending_to_temple"] = _pending_cash_to_temple(
         db, row["zone_id"], user_id
+    )
+    summary_data["due_to_zone"] = round(
+        sum(float(invoice["distributor_cash"] or 0) for invoice in invoices), 2
     )
     invoice_rows = []
     for invoice in invoices:

@@ -27,6 +27,7 @@ PROFILE_TABLES = (
     "stock_movements",
     "invoices",
     "invoice_payments",
+    "distributor_cash_receipts",
     "transfers",
     "returns",
     "damaged",

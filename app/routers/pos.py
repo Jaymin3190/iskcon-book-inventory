@@ -13,7 +13,11 @@ from pydantic import BaseModel
 from ..auth import require_roles
 from ..database import get_db
 from ..services.audit import log_audit
-from ..services.cash import zone_cash_subquery
+from ..services.cash import (
+    distributor_cash_subquery,
+    zone_cash_remittable_subquery,
+    zone_cash_subquery,
+)
 from ..services.geocoding import reverse_geocode
 from ..services.invoice_pdf import build_invoice_pdf
 from ..services.ledger import check_available, move_stock
@@ -78,30 +82,24 @@ def paid_total(db, invoice_id) -> float:
 
 
 def invoice_payment_summary(db, invoice_id):
-    paid = paid_total(db, invoice_id)
-    row = db.execute("SELECT cashier_id FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
-    cashier_id = row["cashier_id"] if row else None
-    cash = db.execute(
-        """SELECT COALESCE(SUM(p.amount),0) AS collected
-             FROM invoice_payments p
-             JOIN users rp ON rp.id = COALESCE(p.received_by, ?)
-            WHERE p.invoice_id = ? AND p.method = 'cash'
-              AND rp.role IN ('zone_admin','distributor')""",
-        (cashier_id, invoice_id),
-    ).fetchone()["collected"]
-    remitted = db.execute(
-        """SELECT COALESCE(SUM(amount),0) AS remitted
-             FROM cash_submission_items
-            WHERE invoice_id = ?""",
+    """Cash positions of one bill: with the distributor, with the zone, handed over."""
+    row = db.execute(
+        f"""SELECT {zone_cash_subquery()} AS cash_collected,
+                   {distributor_cash_subquery()} AS distributor_cash,
+                   COALESCE((SELECT SUM(c.amount) FROM cash_submission_items c
+                              WHERE c.invoice_id = i.id),0) AS cash_remitted
+              FROM invoices i WHERE i.id = ?""",
         (invoice_id,),
-    ).fetchone()["remitted"]
-    collected = round(float(cash or 0), 2)
-    remitted = round(float(remitted or 0), 2)
+    ).fetchone()
+    paid = paid_total(db, invoice_id)
+    collected = round(float(row["cash_collected"] or 0), 2)
+    remitted = round(float(row["cash_remitted"] or 0), 2)
     return {
         "amount_paid": paid,
         "cash_collected": collected,
         "cash_remitted": remitted,
         "cash_remittable": max(0, round(collected - remitted, 2)),
+        "distributor_cash": round(float(row["distributor_cash"] or 0), 2),
     }
 
 
@@ -155,6 +153,7 @@ def invoice_creation_result(db, inv, duplicate=False):
         "amount_paid": paid,
         "balance_due": max(0, round(total - paid, 2)),
         "cash_remittable": payment_summary["cash_remittable"],
+        "distributor_cash": payment_summary["distributor_cash"],
         "status": inv["status"],
         "payment_mode": "razorpay" if inv["razorpay_qr_code_id"] else inv["payment_mode"],
         "distributor_id": inv["distributor_id"],
@@ -220,6 +219,11 @@ class InvoiceBulkPaymentIn(BaseModel):
     note: Optional[str] = None
 
 
+class DistributorCashIn(BaseModel):
+    amount: float
+    note: Optional[str] = None
+
+
 class InvoiceEditItemIn(BaseModel):
     barcode: str
     qty: int
@@ -247,9 +251,8 @@ def list_invoices(db=Depends(get_db), user=Depends(require_roles("super_admin", 
                     d.name AS distributor_name,
                     COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
                                WHERE p.invoice_id = i.id),0) AS amount_paid,
-                    {zone_cash_subquery()}
-                    - COALESCE((SELECT SUM(c.amount) FROM cash_submission_items c
-                                 WHERE c.invoice_id = i.id),0) AS cash_remittable
+                    {zone_cash_remittable_subquery()} AS cash_remittable,
+                    {distributor_cash_subquery()} AS distributor_cash
              FROM invoices i
              JOIN locations l ON l.id = i.location_id
              LEFT JOIN users u ON u.id = i.cashier_id
@@ -959,6 +962,81 @@ def receive_invoice_payment(
         "amount_paid": new_paid,
         "balance_due": max(0, round(total - new_paid, 2)),
         "status": status,
+    }
+
+
+@router.post("/invoices/{invoice_id}/distributor-cash")
+def receive_distributor_cash(
+    invoice_id: int,
+    data: DistributorCashIn,
+    db=Depends(get_db),
+    user=Depends(require_roles("super_admin", "zone_admin")),
+):
+    """Record the zone leader receiving the cash a distributor collected.
+
+    The customer already paid, so this does not change the invoice amount or
+    its paid status. It moves the money from the distributor to the zone, where
+    it becomes Pending to temple and can be handed over in Payment In.
+    """
+    inv = db.execute(
+        "SELECT * FROM invoices WHERE id = ? AND profile = ?",
+        (invoice_id, get_active_profile(db)),
+    ).fetchone()
+    if not inv:
+        raise HTTPException(404, "Invoice not found")
+    if inv["location_id"] not in invoice_location_ids(db, user):
+        raise HTTPException(403, "Forbidden")
+    if inv["razorpay_qr_code_id"] or inv["status"] in ("pending", "failed"):
+        raise HTTPException(409, "This bill has no distributor cash to receive")
+
+    summary = invoice_payment_summary(db, invoice_id)
+    available = round(float(summary["distributor_cash"] or 0), 2)
+    amount = round(float(data.amount), 2)
+    if amount <= 0:
+        raise HTTPException(400, "Amount must be positive")
+    if amount > available + 0.009:
+        raise HTTPException(400, f"Only {available:.2f} cash is with the distributor")
+
+    zone_row = dict(inv)
+    zone_row["zone_id"] = None
+    zone_row["zone_admin_id"] = None
+    attach_handover_zone(db, [zone_row])
+    if user["role"] == "super_admin":
+        received_by = zone_row["zone_admin_id"] or user["id"]
+    else:
+        received_by = user["id"]
+
+    try:
+        cur = db.execute(
+            """INSERT INTO distributor_cash_receipts
+                   (invoice_id, amount, received_by, note, recorded_by)
+               VALUES (?,?,?,?,?)""",
+            (
+                invoice_id,
+                amount,
+                received_by,
+                (data.note or "").strip() or None,
+                user["id"],
+            ),
+        )
+        receipt_id = cur.lastrowid
+        db.commit()
+    except sqlite3.Error:
+        db.rollback()
+        raise
+
+    log_audit(
+        db, user["id"], "DISTRIBUTOR_CASH_RECEIVED", "invoices", invoice_id,
+        f"{inv['invoice_number']} cash {amount:.2f} received from the distributor",
+        user["username"],
+    )
+    return {
+        "ok": True,
+        "receipt_id": receipt_id,
+        "invoice_id": invoice_id,
+        "invoice_number": inv["invoice_number"],
+        "amount": amount,
+        **invoice_payment_summary(db, invoice_id),
     }
 
 

@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from ..auth import require_roles
 from ..database import get_db
 from ..services.audit import log_audit
-from ..services.cash import zone_cash_subquery
+from ..services.cash import distributor_cash_subquery, zone_cash_subquery
 from ..services.profile import profile_condition
 from ..services.scope import payment_zone_ids, zone_location_ids
 from ..services.timezone import format_ist_datetime
@@ -97,6 +97,7 @@ def _zone_cash_rows(db, zone_user):
                    COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
                               WHERE p.invoice_id = i.id),0) AS amount_paid,
                    {zone_cash_subquery()} AS cash_collected,
+                   {distributor_cash_subquery()} AS distributor_cash,
                    COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
                               WHERE p.invoice_id = i.id AND p.method != 'cash'),0) AS online_collected,
                    COALESCE((SELECT SUM(c.amount) FROM cash_submission_items c
@@ -111,10 +112,22 @@ def _zone_cash_rows(db, zone_user):
     ).fetchall()
 
 
+def _posted_cash(row):
+    """Cash already counted in the zone, never less than what was handed over.
+
+    Handovers recorded before distributor cash was split from zone cash may be
+    larger than the zone-held figure. Treating the handed-over amount as the
+    floor keeps those older receipts reconciled.
+    """
+    collected = float(row["cash_collected"] or 0)
+    remitted = float(row["cash_remitted"] or 0)
+    return max(collected, remitted)
+
+
 def _cash_item(row):
     total = round(float(row["total"] or 0), 2)
     paid = round(float(row["amount_paid"] or 0), 2)
-    collected = round(float(row["cash_collected"] or 0), 2)
+    collected = round(_posted_cash(row), 2)
     remitted = round(float(row["cash_remitted"] or 0), 2)
     remittable = max(0, round(collected - remitted, 2))
     return {
@@ -143,10 +156,13 @@ def _receipt_error(row, zone_id):
     # The zone is taken from the bill's location (the rows are already limited
     # to this zone), not from the cashier. An old bill must stay handover-able
     # even after its cashier is moved to another zone or deactivated.
-    remittable = round(float(row["cash_collected"] or 0) - float(row["cash_remitted"] or 0), 2)
+    collected = _posted_cash(row)
+    remittable = round(collected - float(row["cash_remitted"] or 0), 2)
     if remittable <= 0:
-        if float(row["cash_collected"] or 0) > 0:
+        if collected > 0:
             return "has already been handed over to the temple"
+        if float(row["distributor_cash"] or 0) > 0:
+            return "cash is still with the distributor; receive it from the distributor first"
         return "has no cash collected yet"
     return None
 
@@ -265,7 +281,7 @@ def _resolve_receipts(db, zone_user, numbers, amount=None, allocations=None):
 def item_remittable(row):
     return max(
         0,
-        round(float(row["cash_collected"] or 0) - float(row["cash_remitted"] or 0), 2),
+        round(_posted_cash(row) - float(row["cash_remitted"] or 0), 2),
     )
 
 
@@ -478,7 +494,7 @@ def pending_summary(db=Depends(get_db), user=Depends(require_roles("temple", "su
                 continue
             if row["status"] in ("pending", "failed"):
                 continue
-            cash_collected += float(row["cash_collected"] or 0)
+            cash_collected += _posted_cash(row)
             cash_remitted += float(row["cash_remitted"] or 0)
             online_received += float(row["online_collected"] or 0)
         cash_collected = round(cash_collected, 2)

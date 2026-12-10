@@ -266,13 +266,20 @@ class ReportDetailsTests(unittest.TestCase):
         details = distributor_details(1, db=self.db, user=self.super_admin)
         zones = {row["id"]: row for row in zone_overview(db=self.db, user=self.super_admin)}
 
-        # ₹1000 cash collected on INV-CASH, ₹300 already handed over, UPI and
-        # temple-billed cash excluded.
-        self.assertEqual(distributors[1]["pending_to_temple"], 700.0)
-        self.assertEqual(details["summary"]["pending_to_temple"], 700.0)
-        self.assertEqual(zones[2]["pending_cash"], 700.0)
+        # ₹1000 cash collected on INV-CASH is still with the distributor, so
+        # ₹700 (after the ₹300 already handed over) is due to the zone. It only
+        # becomes cash pending to the temple once the leader receives it.
+        # UPI and temple-billed cash are excluded.
+        self.assertEqual(distributors[1]["pending_to_temple"], 0.0)
+        # The ₹900 godown bill paid in cash to the distributor is due too.
+        self.assertEqual(distributors[1]["due_to_zone"], 1600.0)
+        self.assertEqual(details["summary"]["pending_to_temple"], 0.0)
+        self.assertEqual(details["summary"]["due_to_zone"], 1600.0)
+        self.assertEqual(zones[2]["pending_cash"], 0.0)
+        self.assertEqual(zones[2]["due_to_zone"], 700.0)
         # A distributor without a zone never owes a zone handover.
         self.assertEqual(distributors[5]["pending_to_temple"], 0.0)
+        self.assertEqual(distributors[5]["due_to_zone"], 0.0)
 
     def test_godown_sale_is_attributed_to_selected_distributor_and_zone(self):
         distributors = distributors_report(db=self.db, user=self.super_admin)
