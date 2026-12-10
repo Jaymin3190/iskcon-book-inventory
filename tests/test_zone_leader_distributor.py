@@ -229,6 +229,18 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
         self.assertEqual(preview["count"], 0)
         self.assertIn("has no cash collected yet", " ".join(preview["errors"]))
 
+        # The zone still appears in the Payment In tally, with the cash shown as
+        # already received at the temple and nothing left to collect.
+        tally = {
+            zone["zone_id"]: zone
+            for zone in payments.pending_summary(db=self.db, user=self.super_admin)
+        }
+        self.assertIn(2, tally)
+        self.assertEqual(tally[2]["amount"], 0)
+        self.assertEqual(tally[2]["cash_collected"], 0)
+        self.assertEqual(tally[2]["temple_received"], 100)
+        self.assertEqual(tally[2]["total_collected"], 100)
+
     def test_zone_collected_cash_can_be_handed_over(self):
         from app.routers import payments
 

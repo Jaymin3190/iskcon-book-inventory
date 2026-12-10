@@ -98,6 +98,10 @@ def _zone_cash_rows(db, zone_user):
                               WHERE p.invoice_id = i.id),0) AS amount_paid,
                    {zone_cash_subquery()} AS cash_collected,
                    COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
+                              JOIN users rp ON rp.id = COALESCE(p.received_by, i.cashier_id)
+                             WHERE p.invoice_id = i.id AND p.method = 'cash'
+                               AND rp.role IN ('temple','super_admin')),0) AS temple_collected,
+                   COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
                               WHERE p.invoice_id = i.id AND p.method != 'cash'),0) AS online_collected,
                    COALESCE((SELECT SUM(c.amount) FROM cash_submission_items c
                               WHERE c.invoice_id = i.id),0) AS cash_remitted
@@ -415,6 +419,7 @@ def pending_summary(db=Depends(get_db), user=Depends(require_roles("temple", "su
         cash_collected = 0.0
         cash_remitted = 0.0
         online_received = 0.0
+        temple_received = 0.0
         for row in rows:
             zone_team = (
                 row["cashier_role"] in ("zone_admin", "distributor")
@@ -427,8 +432,13 @@ def pending_summary(db=Depends(get_db), user=Depends(require_roles("temple", "su
             cash_collected += float(row["cash_collected"] or 0)
             cash_remitted += float(row["cash_remitted"] or 0)
             online_received += float(row["online_collected"] or 0)
+            temple_received += float(row["temple_collected"] or 0)
         cash_collected = round(cash_collected, 2)
-        if cash_collected <= 0 and online_received <= 0:
+        # Cash the temple took at billing on a zone bill is already at the
+        # temple, so it is not pending to collect. It still belongs in the tally
+        # so the zone's sales and cash are fully accounted for.
+        temple_received = round(temple_received, 2)
+        if cash_collected <= 0 and online_received <= 0 and temple_received <= 0:
             continue
         summary.append({
             "zone_id": zone["id"],
@@ -438,8 +448,9 @@ def pending_summary(db=Depends(get_db), user=Depends(require_roles("temple", "su
             "bills": len(pending),
             "cash_collected": cash_collected,
             "cash_remitted": round(cash_remitted, 2),
+            "temple_received": temple_received,
             "online_received": round(online_received, 2),
-            "total_collected": round(cash_collected + online_received, 2),
+            "total_collected": round(cash_collected + online_received + temple_received, 2),
             "zone_admins": admins_by_zone.get(zone["id"], []),
         })
     return summary
