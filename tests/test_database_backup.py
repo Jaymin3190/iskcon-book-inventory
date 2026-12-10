@@ -93,6 +93,36 @@ class PreMigrationBackupTests(unittest.TestCase):
         self.assertFalse(self.backup_dir.exists())
         self.assertEqual(self.backups(), [])
 
+    def test_bank_deposit_items_migration_allows_partial_deposits(self):
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.executescript(
+                """
+                CREATE TABLE bank_cash_deposit_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    deposit_id INTEGER NOT NULL,
+                    cash_submission_id INTEGER NOT NULL UNIQUE,
+                    amount NUMERIC NOT NULL CHECK (amount > 0)
+                );
+                INSERT INTO bank_cash_deposit_items
+                    (deposit_id, cash_submission_id, amount)
+                VALUES (1, 7, 50);
+                """
+            )
+            database._migrate_bank_deposit_items(conn)
+            conn.execute(
+                """INSERT INTO bank_cash_deposit_items
+                       (deposit_id, cash_submission_id, amount)
+                   VALUES (2, 7, 20)"""
+            )
+            rows = conn.execute(
+                """SELECT cash_submission_id, amount
+                     FROM bank_cash_deposit_items ORDER BY id"""
+            ).fetchall()
+        finally:
+            conn.close()
+        self.assertEqual(rows, [(7, 50), (7, 20)])
+
     def test_old_backups_are_pruned(self):
         self.make_legacy_database()
         self.backup_dir.mkdir()

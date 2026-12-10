@@ -19,11 +19,16 @@ class OpeningBalanceIn(BaseModel):
     amount: float = Field(ge=0)
 
 
+class CashDepositItemIn(BaseModel):
+    payment_in_id: int
+    amount: float = Field(gt=0)
+
+
 class CashDepositIn(BaseModel):
     bank_receipt_number: str
     deposited_by: str
     deposited_at: datetime
-    payment_in_ids: list[int] = Field(min_length=1)
+    items: list[CashDepositItemIn] = Field(min_length=1)
 
 
 class UpiSettlementIn(BaseModel):
@@ -55,6 +60,12 @@ def _overview(db):
               FROM bank_cash_deposits
              WHERE {profile_condition(db, 'profile')}"""
     ).fetchone()["total"] or 0)
+    payment_in_total = float(db.execute(
+        f"""SELECT COALESCE(SUM(amount), 0) AS total
+              FROM cash_submissions
+             WHERE status = 'confirmed'
+               AND {profile_condition(db, 'profile')}"""
+    ).fetchone()["total"] or 0)
     upi_total = float(db.execute(
         f"""SELECT COALESCE(SUM(amount), 0) AS total
               FROM bank_upi_settlements
@@ -84,27 +95,34 @@ def _overview(db):
     ).fetchall()
     available_payment_in = db.execute(
         f"""SELECT cs.id, cs.receipt_number, cs.created_at, cs.amount,
-                  z.name AS zone_name, u.name AS submitted_by_name
+                  z.name AS zone_name, u.name AS submitted_by_name,
+                  COALESCE((SELECT SUM(i.amount) FROM bank_cash_deposit_items i
+                             WHERE i.cash_submission_id = cs.id),0) AS deposited
              FROM cash_submissions cs
              JOIN locations z ON z.id = cs.zone_id
              JOIN users u ON u.id = cs.submitted_by
             WHERE cs.status = 'confirmed'
               AND {profile_condition(db, 'cs.profile')}
-              AND NOT EXISTS (
-                    SELECT 1 FROM bank_cash_deposit_items i
-                    WHERE i.cash_submission_id = cs.id
-              )
             ORDER BY cs.created_at, cs.id"""
     ).fetchall()
+    available = []
+    for row in available_payment_in:
+        item = dict(row)
+        item["deposited"] = round(float(item["deposited"] or 0), 2)
+        item["remaining"] = max(0, round(float(item["amount"] or 0) - item["deposited"], 2))
+        if item["remaining"] > 0:
+            available.append(item)
 
     return {
         "opening_balance": opening_amount,
+        "payment_in_received": round(payment_in_total, 2),
         "cash_deposited": round(cash_total, 2),
+        "cash_with_temple": max(0, round(payment_in_total - cash_total, 2)),
         "upi_settled": round(upi_total, 2),
         "bank_balance": round(opening_value + cash_total + upi_total, 2),
         "cash_deposits": [dict(row) for row in cash_deposits],
         "upi_settlements": [dict(row) for row in upi_settlements],
-        "available_payment_in": [dict(row) for row in available_payment_in],
+        "available_payment_in": available,
     }
 
 
@@ -160,9 +178,9 @@ def record_cash_deposit(
 ):
     receipt_number = data.bank_receipt_number.strip()
     deposited_by = data.deposited_by.strip()
-    payment_ids = data.payment_in_ids
     if not receipt_number or not deposited_by:
         raise HTTPException(400, "Bank receipt number and depositor are required")
+    payment_ids = [item.payment_in_id for item in data.items]
     if len(set(payment_ids)) != len(payment_ids):
         raise HTTPException(400, "A Payment In receipt can only be selected once")
 
@@ -170,24 +188,36 @@ def record_cash_deposit(
     try:
         placeholders = ",".join("?" for _ in payment_ids)
         rows = db.execute(
-            f"""SELECT cs.id, cs.amount
+            f"""SELECT cs.id, cs.receipt_number, cs.amount,
+                       COALESCE((SELECT SUM(i.amount) FROM bank_cash_deposit_items i
+                                  WHERE i.cash_submission_id = cs.id),0) AS deposited
                   FROM cash_submissions cs
                  WHERE cs.id IN ({placeholders})
                    AND cs.status = 'confirmed'
-                   AND {profile_condition(db, 'cs.profile')}
-                   AND NOT EXISTS (
-                         SELECT 1 FROM bank_cash_deposit_items i
-                         WHERE i.cash_submission_id = cs.id
-                   )""",
+                   AND {profile_condition(db, 'cs.profile')}""",
             payment_ids,
         ).fetchall()
-        if len(rows) != len(payment_ids):
-            raise HTTPException(
-                409,
-                "One or more Payment In receipts are unavailable or already deposited",
+        by_id = {row["id"]: row for row in rows}
+        allocations = []
+        for item in data.items:
+            row = by_id.get(item.payment_in_id)
+            if not row:
+                raise HTTPException(
+                    409,
+                    "One or more Payment In receipts are unavailable or already deposited",
+                )
+            remaining = round(
+                float(row["amount"] or 0) - float(row["deposited"] or 0), 2
             )
+            amount = round(float(item.amount), 2)
+            if amount > remaining + 0.009:
+                raise HTTPException(
+                    409,
+                    f"{row['receipt_number']} only has {max(0, remaining):.2f} left to deposit",
+                )
+            allocations.append((row["id"], amount))
 
-        amount = round(sum(float(row["amount"] or 0) for row in rows), 2)
+        amount = round(sum(allocated for _, allocated in allocations), 2)
         if amount <= 0:
             raise HTTPException(400, "Selected Payment In receipts have no cash to deposit")
         cur = db.execute(
@@ -208,8 +238,8 @@ def record_cash_deposit(
                    (deposit_id, cash_submission_id, amount)
                VALUES (?, ?, ?)""",
             [
-                (deposit_id, row["id"], round(float(row["amount"] or 0), 2))
-                for row in rows
+                (deposit_id, submission_id, allocated)
+                for submission_id, allocated in allocations
             ],
         )
         db.commit()

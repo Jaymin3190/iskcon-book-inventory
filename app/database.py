@@ -7,7 +7,7 @@ from .services.profile import PROFILES, PROFILE_TABLES
 
 # Bump this whenever a migration rewrites existing data. A database that is
 # older than this version is backed up before the migration runs.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 BACKUP_KEEP = 5
 
 SCHEMA = """
@@ -249,7 +249,7 @@ CREATE TABLE IF NOT EXISTS bank_cash_deposits (
 CREATE TABLE IF NOT EXISTS bank_cash_deposit_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     deposit_id INTEGER NOT NULL REFERENCES bank_cash_deposits(id),
-    cash_submission_id INTEGER NOT NULL UNIQUE REFERENCES cash_submissions(id),
+    cash_submission_id INTEGER NOT NULL REFERENCES cash_submissions(id),
     amount NUMERIC NOT NULL CHECK (amount > 0)
 );
 
@@ -542,8 +542,8 @@ def _migrate_distributor_online_bills(conn):
     )
 
 
-def _has_unique_invoice_index(conn) -> bool:
-    for index in conn.execute("PRAGMA index_list(cash_submission_items)").fetchall():
+def _has_unique_column_index(conn, table: str, column: str) -> bool:
+    for index in conn.execute(f"PRAGMA index_list({table})").fetchall():
         # PRAGMA index_list: seq, name, unique, origin, partial
         if not index[2]:
             continue
@@ -551,9 +551,13 @@ def _has_unique_invoice_index(conn) -> bool:
             row[2]
             for row in conn.execute(f"PRAGMA index_info('{index[1]}')").fetchall()
         ]
-        if columns == ["invoice_id"]:
+        if columns == [column]:
             return True
     return False
+
+
+def _has_unique_invoice_index(conn) -> bool:
+    return _has_unique_column_index(conn, "cash_submission_items", "invoice_id")
 
 
 def _migrate_cash_submission_items(conn):
@@ -577,6 +581,30 @@ def _migrate_cash_submission_items(conn):
              FROM cash_submission_items_legacy"""
     )
     conn.execute("DROP TABLE cash_submission_items_legacy")
+
+
+def _migrate_bank_deposit_items(conn):
+    """Allow a Payment In receipt to be banked in several partial deposits."""
+    if not _has_unique_column_index(conn, "bank_cash_deposit_items", "cash_submission_id"):
+        return
+    conn.execute(
+        "ALTER TABLE bank_cash_deposit_items RENAME TO bank_cash_deposit_items_legacy"
+    )
+    conn.execute(
+        """CREATE TABLE bank_cash_deposit_items (
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               deposit_id INTEGER NOT NULL REFERENCES bank_cash_deposits(id),
+               cash_submission_id INTEGER NOT NULL REFERENCES cash_submissions(id),
+               amount NUMERIC NOT NULL CHECK (amount > 0)
+           )"""
+    )
+    conn.execute(
+        """INSERT INTO bank_cash_deposit_items
+               (id, deposit_id, cash_submission_id, amount)
+           SELECT id, deposit_id, cash_submission_id, amount
+             FROM bank_cash_deposit_items_legacy"""
+    )
+    conn.execute("DROP TABLE bank_cash_deposit_items_legacy")
 
 
 
@@ -795,6 +823,7 @@ def init_db():
     _migrate_invoice_payments(conn)
     _migrate_distributor_online_bills(conn)
     _migrate_cash_submission_items(conn)
+    _migrate_bank_deposit_items(conn)
     _migrate_transfer_numbers(conn)
     _migrate_book_profiles(conn)
     _migrate_profile_scoping(conn)

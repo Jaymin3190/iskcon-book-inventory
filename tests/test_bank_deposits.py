@@ -61,7 +61,10 @@ class BankDepositTests(unittest.TestCase):
                     "bank_receipt_number": "BANK-001",
                     "deposited_by": "Temple Treasurer",
                     "deposited_at": "2026-12-04T10:30",
-                    "payment_in_ids": [1, 2],
+                    "items": [
+                        {"payment_in_id": 1, "amount": 100},
+                        {"payment_in_id": 2, "amount": 50},
+                    ],
                 },
             )
             self.assertEqual(cash.status_code, 200)
@@ -73,7 +76,7 @@ class BankDepositTests(unittest.TestCase):
                     "bank_receipt_number": "BANK-002",
                     "deposited_by": "Temple Treasurer",
                     "deposited_at": "2026-12-04T10:40",
-                    "payment_in_ids": [1],
+                    "items": [{"payment_in_id": 1, "amount": 100}],
                 },
             )
             self.assertEqual(duplicate_cash.status_code, 409)
@@ -111,6 +114,60 @@ class BankDepositTests(unittest.TestCase):
         )
         self.assertEqual(overview["cash_deposits"][0]["source_receipts"], "RCV-temple-0001, RCV-temple-0002")
 
+    def test_partial_deposit_reduces_cash_with_temple(self):
+        with self.client_for(self.super_admin) as admin:
+            first = admin.post(
+                "/api/bank/cash-deposits",
+                json={
+                    "bank_receipt_number": "BANK-P1",
+                    "deposited_by": "Temple Treasurer",
+                    "deposited_at": "2026-12-04T10:30",
+                    "items": [{"payment_in_id": 1, "amount": 60}],
+                },
+            )
+            self.assertEqual(first.status_code, 200)
+            self.assertEqual(first.json()["amount"], 60)
+
+            overview = admin.get("/api/bank/overview").json()
+            self.assertEqual(overview["payment_in_received"], 150)
+            self.assertEqual(overview["cash_deposited"], 60)
+            self.assertEqual(overview["cash_with_temple"], 90)
+            available = {row["id"]: row for row in overview["available_payment_in"]}
+            self.assertEqual(available[1]["remaining"], 40)
+            self.assertEqual(available[1]["deposited"], 60)
+            self.assertEqual(available[2]["remaining"], 50)
+
+            over = admin.post(
+                "/api/bank/cash-deposits",
+                json={
+                    "bank_receipt_number": "BANK-P2",
+                    "deposited_by": "Temple Treasurer",
+                    "deposited_at": "2026-12-04T10:45",
+                    "items": [{"payment_in_id": 1, "amount": 50}],
+                },
+            )
+            self.assertEqual(over.status_code, 409)
+
+            second = admin.post(
+                "/api/bank/cash-deposits",
+                json={
+                    "bank_receipt_number": "BANK-P3",
+                    "deposited_by": "Temple Treasurer",
+                    "deposited_at": "2026-12-04T11:00",
+                    "items": [{"payment_in_id": 1, "amount": 40}],
+                },
+            )
+            self.assertEqual(second.status_code, 200)
+            self.assertEqual(second.json()["amount"], 40)
+
+            final = admin.get("/api/bank/overview").json()
+            self.assertEqual(final["cash_deposited"], 100)
+            self.assertEqual(final["cash_with_temple"], 50)
+            self.assertEqual(
+                [row["id"] for row in final["available_payment_in"]],
+                [2],
+            )
+
     def test_non_super_admins_cannot_access_bank_tracking(self):
         for user in (self.temple, self.zone_leader):
             with self.client_for(user) as client:
@@ -126,7 +183,7 @@ class BankDepositTests(unittest.TestCase):
                             "bank_receipt_number": "BANK-001",
                             "deposited_by": "Treasurer",
                             "deposited_at": "2026-12-04T10:30",
-                            "payment_in_ids": [1],
+                            "items": [{"payment_in_id": 1, "amount": 100}],
                         },
                     ).status_code,
                     403,

@@ -4022,14 +4022,16 @@ function renderBankDeposits(data) {
       </div>
       <div class="stats">
         <div class="stat"><div class="num">${openingAmount}</div><div class="lbl">Opening balance</div></div>
+        <div class="stat"><div class="num">&#8377;${bankMoney(data.payment_in_received)}</div><div class="lbl">Cash received in Payment In</div></div>
         <div class="stat"><div class="num">&#8377;${bankMoney(data.cash_deposited)}</div><div class="lbl">Cash deposited</div></div>
+        <div class="stat"><div class="num">&#8377;${bankMoney(data.cash_with_temple)}</div><div class="lbl">Cash with temple (not deposited)</div></div>
         <div class="stat"><div class="num">&#8377;${bankMoney(data.upi_settled)}</div><div class="lbl">UPI settled</div></div>
         <div class="stat"><div class="num">&#8377;${bankMoney(data.bank_balance)}</div><div class="lbl">Current bank balance</div></div>
       </div>
     </div>
     <div class="card report-card">
       <h2>Cash deposited</h2>
-      <p class="hint">Each bank deposit is linked to Payment In receipts, so the same cash cannot be deposited twice.</p>
+      <p class="hint">Each bank deposit is linked to Payment In receipts and can take part or all of a receipt. Whatever is left stays in Cash with temple until it is deposited.</p>
       ${cashRows.length ? `<div class="table-scroll"><table class="sortable-table">
         <tr><th>Bank receipt</th><th>Payment In receipts</th><th>Depositor</th><th>Date / time</th><th>Amount</th><th>Recorded by</th></tr>
         ${cashRows.map(row => `<tr>
@@ -4098,7 +4100,7 @@ async function bankCashDepositForm() {
     return;
   }
   openModal(`<h3>Record cash bank deposit</h3>
-    <p class="hint">Select the Payment In receipts included in this bank deposit. Their full amounts will be added to the bank balance once.</p>
+    <p class="hint">Select the Payment In receipts in this bank deposit and enter how much of each receipt is being deposited. A receipt can be deposited in parts; its remainder stays with the temple.</p>
     <div class="form-grid">
       <div class="form-row"><label for="bankCashReceipt">Bank deposit receipt number *</label><input id="bankCashReceipt" required></div>
       <div class="form-row"><label for="bankCashDepositor">Deposited by *</label><input id="bankCashDepositor" required></div>
@@ -4106,12 +4108,17 @@ async function bankCashDepositForm() {
     </div>
     <h4>Available Payment In receipts</h4>
     <div class="table-scroll"><table>
-      <tr><th>Select</th><th>Payment In receipt</th><th>Zone</th><th>Handed in by</th><th>Received at</th><th>Amount</th></tr>
+      <tr><th>Select</th><th>Payment In receipt</th><th>Zone</th><th>Handed in by</th><th>Received at</th><th>Remaining</th><th>Deposit amount</th></tr>
       ${receipts.map(row => `<tr>
-        <td><input type="checkbox" class="bank-payment-in-check" data-id="${row.id}" data-amount="${Number(row.amount)}" onchange="updateBankCashDepositTotal()"></td>
+        <td><input type="checkbox" class="bank-payment-in-check" data-id="${row.id}" onchange="bankToggleDepositRow(this)"></td>
         <td>${esc(row.receipt_number)}</td><td>${esc(row.zone_name)}</td>
         <td>${esc(row.submitted_by_name)}</td><td>${esc(formatAuditTime(row.created_at))}</td>
-        <td>&#8377;${bankMoney(row.amount)}</td>
+        <td>&#8377;${bankMoney(row.remaining)}${Number(row.deposited) > 0
+          ? `<span class="cart-book-barcode">&#8377;${bankMoney(row.deposited)} already deposited</span>` : ''}</td>
+        <td><input type="number" class="bank-payment-in-amount" data-id="${row.id}"
+          data-remaining="${Number(row.remaining)}" min="0.01" max="${Number(row.remaining)}"
+          step="0.01" value="${Number(row.remaining)}" disabled
+          oninput="updateBankCashDepositTotal()"></td>
       </tr>`).join('')}
     </table></div>
     <p class="hint">Selected total: <strong id="bankCashSelectedTotal">&#8377;0.00</strong></p>
@@ -4119,21 +4126,44 @@ async function bankCashDepositForm() {
       <button class="action" onclick="closeModal()">Cancel</button></div>`);
 }
 
+function bankToggleDepositRow(checkbox) {
+  const input = document.querySelector(`.bank-payment-in-amount[data-id="${checkbox.dataset.id}"]`);
+  if (!input) return;
+  input.disabled = !checkbox.checked;
+  if (checkbox.checked) input.value = input.dataset.remaining;
+  updateBankCashDepositTotal();
+}
+
 function updateBankCashDepositTotal() {
   const total = [...document.querySelectorAll('.bank-payment-in-check:checked')]
-    .reduce((sum, input) => sum + Number(input.dataset.amount || 0), 0);
+    .reduce((sum, checkbox) => {
+      const input = document.querySelector(`.bank-payment-in-amount[data-id="${checkbox.dataset.id}"]`);
+      return sum + (Number(input?.value) || 0);
+    }, 0);
   const output = document.getElementById('bankCashSelectedTotal');
   if (output) output.innerHTML = '&#8377;' + bankMoney(total);
 }
 
 async function bankSaveCashDeposit() {
-  const paymentInIds = [...document.querySelectorAll('.bank-payment-in-check:checked')]
-    .map(input => Number(input.dataset.id));
+  const checked = [...document.querySelectorAll('.bank-payment-in-check:checked')];
+  const items = checked.map(checkbox => {
+    const input = document.querySelector(`.bank-payment-in-amount[data-id="${checkbox.dataset.id}"]`);
+    return {
+      payment_in_id: Number(checkbox.dataset.id),
+      amount: Number(input?.value),
+      remaining: Number(input?.dataset.remaining || 0),
+    };
+  });
   const bankReceiptNumber = document.getElementById('bankCashReceipt')?.value.trim();
   const depositedBy = document.getElementById('bankCashDepositor')?.value.trim();
   const depositedAt = document.getElementById('bankCashDate')?.value;
-  if (!bankReceiptNumber || !depositedBy || !depositedAt || !paymentInIds.length) {
+  if (!bankReceiptNumber || !depositedBy || !depositedAt || !items.length) {
     toast('Enter the bank receipt, depositor and date/time, then select Payment In receipts', 'error');
+    return;
+  }
+  const invalid = items.find(item => !(item.amount > 0) || item.amount > item.remaining + 0.009);
+  if (invalid) {
+    toast('Each selected receipt needs a deposit amount up to its remaining cash', 'error');
     return;
   }
   try {
@@ -4143,7 +4173,7 @@ async function bankSaveCashDeposit() {
         bank_receipt_number: bankReceiptNumber,
         deposited_by: depositedBy,
         deposited_at: depositedAt,
-        payment_in_ids: paymentInIds,
+        items: items.map(({ payment_in_id, amount }) => ({ payment_in_id, amount })),
       },
     });
     closeModal();
