@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from ..auth import require_roles
 from ..database import get_db
 from ..services.audit import log_audit
+from ..services.cash import temple_cash_subquery
 from ..services.profile import profile_condition
 
 router = APIRouter(prefix="/api/bank", tags=["bank"])
@@ -28,7 +29,8 @@ class CashDepositIn(BaseModel):
     bank_receipt_number: str
     deposited_by: str
     deposited_at: datetime
-    items: list[CashDepositItemIn] = Field(min_length=1)
+    items: list[CashDepositItemIn] = []
+    direct_amount: float = Field(default=0, ge=0)
 
 
 class UpiSettlementIn(BaseModel):
@@ -65,6 +67,17 @@ def _overview(db):
               FROM cash_submissions
              WHERE status = 'confirmed'
                AND {profile_condition(db, 'profile')}"""
+    ).fetchone()["total"] or 0)
+    direct_cash_total = float(db.execute(
+        f"""SELECT COALESCE(SUM({temple_cash_subquery()}), 0) AS total
+              FROM invoices i
+             WHERE i.status NOT IN ('pending', 'failed')
+               AND {profile_condition(db, 'i.profile')}"""
+    ).fetchone()["total"] or 0)
+    direct_cash_deposited = float(db.execute(
+        f"""SELECT COALESCE(SUM(direct_amount), 0) AS total
+              FROM bank_cash_deposits
+             WHERE {profile_condition(db, 'profile')}"""
     ).fetchone()["total"] or 0)
     upi_total = float(db.execute(
         f"""SELECT COALESCE(SUM(amount), 0) AS total
@@ -113,11 +126,20 @@ def _overview(db):
         if item["remaining"] > 0:
             available.append(item)
 
+    direct_cash_remaining = max(
+        0, round(direct_cash_total - direct_cash_deposited, 2)
+    )
+    cash_received_total = round(payment_in_total + direct_cash_total, 2)
+
     return {
         "opening_balance": opening_amount,
         "payment_in_received": round(payment_in_total, 2),
+        "direct_cash_received": round(direct_cash_total, 2),
+        "cash_received": cash_received_total,
+        "direct_cash_deposited": round(direct_cash_deposited, 2),
+        "direct_cash_remaining": direct_cash_remaining,
         "cash_deposited": round(cash_total, 2),
-        "cash_with_temple": max(0, round(payment_in_total - cash_total, 2)),
+        "cash_with_temple": max(0, round(cash_received_total - cash_total, 2)),
         "upi_settled": round(upi_total, 2),
         "bank_balance": round(opening_value + cash_total + upi_total, 2),
         "cash_deposits": [dict(row) for row in cash_deposits],
@@ -183,65 +205,91 @@ def record_cash_deposit(
     payment_ids = [item.payment_in_id for item in data.items]
     if len(set(payment_ids)) != len(payment_ids):
         raise HTTPException(400, "A Payment In receipt can only be selected once")
+    direct_amount = round(float(data.direct_amount or 0), 2)
 
     _begin(db)
     try:
-        placeholders = ",".join("?" for _ in payment_ids)
-        rows = db.execute(
-            f"""SELECT cs.id, cs.receipt_number, cs.amount,
-                       COALESCE((SELECT SUM(i.amount) FROM bank_cash_deposit_items i
-                                  WHERE i.cash_submission_id = cs.id),0) AS deposited
-                  FROM cash_submissions cs
-                 WHERE cs.id IN ({placeholders})
-                   AND cs.status = 'confirmed'
-                   AND {profile_condition(db, 'cs.profile')}""",
-            payment_ids,
-        ).fetchall()
-        by_id = {row["id"]: row for row in rows}
         allocations = []
-        for item in data.items:
-            row = by_id.get(item.payment_in_id)
-            if not row:
-                raise HTTPException(
-                    409,
-                    "One or more Payment In receipts are unavailable or already deposited",
+        if payment_ids:
+            placeholders = ",".join("?" for _ in payment_ids)
+            rows = db.execute(
+                f"""SELECT cs.id, cs.receipt_number, cs.amount,
+                           COALESCE((SELECT SUM(i.amount) FROM bank_cash_deposit_items i
+                                      WHERE i.cash_submission_id = cs.id),0) AS deposited
+                      FROM cash_submissions cs
+                     WHERE cs.id IN ({placeholders})
+                       AND cs.status = 'confirmed'
+                       AND {profile_condition(db, 'cs.profile')}""",
+                payment_ids,
+            ).fetchall()
+            by_id = {row["id"]: row for row in rows}
+            for item in data.items:
+                row = by_id.get(item.payment_in_id)
+                if not row:
+                    raise HTTPException(
+                        409,
+                        "One or more Payment In receipts are unavailable or already deposited",
+                    )
+                remaining = round(
+                    float(row["amount"] or 0) - float(row["deposited"] or 0), 2
                 )
-            remaining = round(
-                float(row["amount"] or 0) - float(row["deposited"] or 0), 2
-            )
-            amount = round(float(item.amount), 2)
-            if amount > remaining + 0.009:
-                raise HTTPException(
-                    409,
-                    f"{row['receipt_number']} only has {max(0, remaining):.2f} left to deposit",
-                )
-            allocations.append((row["id"], amount))
+                amount = round(float(item.amount), 2)
+                if amount > remaining + 0.009:
+                    raise HTTPException(
+                        409,
+                        f"{row['receipt_number']} only has {max(0, remaining):.2f} left to deposit",
+                    )
+                allocations.append((row["id"], amount))
 
-        amount = round(sum(allocated for _, allocated in allocations), 2)
+        if direct_amount > 0:
+            direct_total = float(db.execute(
+                f"""SELECT COALESCE(SUM({temple_cash_subquery()}), 0) AS total
+                      FROM invoices i
+                     WHERE i.status NOT IN ('pending', 'failed')
+                       AND {profile_condition(db, 'i.profile')}"""
+            ).fetchone()["total"] or 0)
+            direct_deposited = float(db.execute(
+                f"""SELECT COALESCE(SUM(direct_amount), 0) AS total
+                      FROM bank_cash_deposits
+                     WHERE {profile_condition(db, 'profile')}"""
+            ).fetchone()["total"] or 0)
+            direct_remaining = max(0, round(direct_total - direct_deposited, 2))
+            if direct_amount > direct_remaining + 0.009:
+                raise HTTPException(
+                    409,
+                    f"Only {direct_remaining:.2f} of temple cash is left to deposit",
+                )
+
+        amount = round(
+            sum(allocated for _, allocated in allocations) + direct_amount, 2
+        )
         if amount <= 0:
-            raise HTTPException(400, "Selected Payment In receipts have no cash to deposit")
+            raise HTTPException(400, "Enter cash to deposit against a receipt or the temple cash")
         cur = db.execute(
             """INSERT INTO bank_cash_deposits
-                   (bank_receipt_number, deposited_by, deposited_at, amount, recorded_by)
-               VALUES (?, ?, ?, ?, ?)""",
+                   (bank_receipt_number, deposited_by, deposited_at, amount,
+                    direct_amount, recorded_by)
+               VALUES (?, ?, ?, ?, ?, ?)""",
             (
                 receipt_number,
                 deposited_by,
                 _stored_datetime(data.deposited_at),
                 amount,
+                direct_amount,
                 user["id"],
             ),
         )
         deposit_id = cur.lastrowid
-        db.executemany(
-            """INSERT INTO bank_cash_deposit_items
-                   (deposit_id, cash_submission_id, amount)
-               VALUES (?, ?, ?)""",
-            [
-                (deposit_id, submission_id, allocated)
-                for submission_id, allocated in allocations
-            ],
-        )
+        if allocations:
+            db.executemany(
+                """INSERT INTO bank_cash_deposit_items
+                       (deposit_id, cash_submission_id, amount)
+                   VALUES (?, ?, ?)""",
+                [
+                    (deposit_id, submission_id, allocated)
+                    for submission_id, allocated in allocations
+                ],
+            )
         db.commit()
     except HTTPException:
         db.rollback()

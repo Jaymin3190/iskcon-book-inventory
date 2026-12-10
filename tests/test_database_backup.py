@@ -123,6 +123,41 @@ class PreMigrationBackupTests(unittest.TestCase):
             conn.close()
         self.assertEqual(rows, [(7, 50), (7, 20)])
 
+    def test_bank_direct_amount_migration(self):
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.execute(
+                """CREATE TABLE bank_cash_deposits (
+                       id INTEGER PRIMARY KEY AUTOINCREMENT,
+                       bank_receipt_number TEXT NOT NULL UNIQUE,
+                       deposited_by TEXT NOT NULL,
+                       deposited_at TEXT NOT NULL,
+                       amount NUMERIC NOT NULL CHECK (amount > 0),
+                       recorded_by INTEGER NOT NULL,
+                       created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                       profile TEXT NOT NULL DEFAULT 'marathon'
+                   )"""
+            )
+            conn.execute(
+                """INSERT INTO bank_cash_deposits
+                       (bank_receipt_number, deposited_by, deposited_at, amount, recorded_by)
+                   VALUES ('BANK-OLD', 'Treasurer', '2026-01-01T00:00', 50, 1)"""
+            )
+            database._migrate_bank_direct_amount(conn)
+            conn.execute(
+                """INSERT INTO bank_cash_deposits
+                       (bank_receipt_number, deposited_by, deposited_at, amount,
+                        direct_amount, recorded_by)
+                   VALUES ('BANK-NEW', 'Treasurer', '2026-01-02T00:00', 20, 20, 1)"""
+            )
+            rows = conn.execute(
+                """SELECT bank_receipt_number, direct_amount
+                     FROM bank_cash_deposits ORDER BY id"""
+            ).fetchall()
+        finally:
+            conn.close()
+        self.assertEqual(rows, [("BANK-OLD", 0), ("BANK-NEW", 20)])
+
     def test_old_backups_are_pruned(self):
         self.make_legacy_database()
         self.backup_dir.mkdir()

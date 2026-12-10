@@ -4023,19 +4023,22 @@ function renderBankDeposits(data) {
       <div class="stats">
         <div class="stat"><div class="num">${openingAmount}</div><div class="lbl">Opening balance</div></div>
         <div class="stat"><div class="num">&#8377;${bankMoney(data.payment_in_received)}</div><div class="lbl">Cash received in Payment In</div></div>
+        <div class="stat"><div class="num">&#8377;${bankMoney(data.direct_cash_received)}</div><div class="lbl">Cash received directly at temple</div></div>
         <div class="stat"><div class="num">&#8377;${bankMoney(data.cash_deposited)}</div><div class="lbl">Cash deposited</div></div>
         <div class="stat"><div class="num">&#8377;${bankMoney(data.cash_with_temple)}</div><div class="lbl">Cash with temple (not deposited)</div></div>
         <div class="stat"><div class="num">&#8377;${bankMoney(data.upi_settled)}</div><div class="lbl">UPI settled</div></div>
         <div class="stat"><div class="num">&#8377;${bankMoney(data.bank_balance)}</div><div class="lbl">Current bank balance</div></div>
       </div>
+      <p class="hint">Cash with temple = Payment In cash + cash received directly at the temple &minus; cash deposited. Cash received directly is money the temple took at billing (including sales at the temple counter); &#8377;${bankMoney(data.direct_cash_remaining)} of it is still to be deposited.</p>
     </div>
     <div class="card report-card">
       <h2>Cash deposited</h2>
-      <p class="hint">Each bank deposit is linked to Payment In receipts and can take part or all of a receipt. Whatever is left stays in Cash with temple until it is deposited.</p>
+      <p class="hint">Each bank deposit can take part or all of a Payment In receipt and/or part of the cash the temple received directly. Whatever is left stays in Cash with temple until it is deposited.</p>
       ${cashRows.length ? `<div class="table-scroll"><table class="sortable-table">
-        <tr><th>Bank receipt</th><th>Payment In receipts</th><th>Depositor</th><th>Date / time</th><th>Amount</th><th>Recorded by</th></tr>
+        <tr><th>Bank receipt</th><th>Payment In receipts</th><th>Direct temple cash</th><th>Depositor</th><th>Date / time</th><th>Amount</th><th>Recorded by</th></tr>
         ${cashRows.map(row => `<tr>
-          <td>${esc(row.bank_receipt_number)}</td><td>${esc(row.source_receipts || '')}</td>
+          <td>${esc(row.bank_receipt_number)}</td><td>${esc(row.source_receipts || '') || '&mdash;'}</td>
+          <td>${Number(row.direct_amount) > 0 ? `&#8377;${bankMoney(row.direct_amount)}` : '&mdash;'}</td>
           <td>${esc(row.deposited_by)}</td><td>${esc(formatAuditTime(row.deposited_at))}</td>
           <td>&#8377;${bankMoney(row.amount)}</td><td>${esc(row.recorded_by_name)}</td>
         </tr>`).join('')}
@@ -4095,19 +4098,31 @@ async function bankCashDepositForm() {
   catch (e) { toast(e.message, 'error'); return; }
   state.bankOverview = overview;
   const receipts = overview.available_payment_in || [];
-  if (!receipts.length) {
-    toast('There are no unbanked Payment In receipts available', 'info');
+  const directRemaining = Number(overview.direct_cash_remaining || 0);
+  if (!receipts.length && directRemaining <= 0) {
+    toast('There is no cash with the temple left to deposit', 'info');
     return;
   }
   openModal(`<h3>Record cash bank deposit</h3>
-    <p class="hint">Select the Payment In receipts in this bank deposit and enter how much of each receipt is being deposited. A receipt can be deposited in parts; its remainder stays with the temple.</p>
+    <p class="hint">Enter how much of each Payment In receipt and/or how much of the cash the temple received directly is in this bank deposit. Both can be deposited in parts; the remainder stays with the temple.</p>
     <div class="form-grid">
       <div class="form-row"><label for="bankCashReceipt">Bank deposit receipt number *</label><input id="bankCashReceipt" required></div>
       <div class="form-row"><label for="bankCashDepositor">Deposited by *</label><input id="bankCashDepositor" required></div>
       <div class="form-row"><label for="bankCashDate">Deposit date / time (IST) *</label><input id="bankCashDate" type="datetime-local" value="${bankNowIstInput()}" required></div>
     </div>
+    <h4>Cash received directly at the temple</h4>
+    ${directRemaining > 0 ? `<div class="table-scroll"><table>
+      <tr><th>Source</th><th>Remaining</th><th>Deposit amount</th></tr>
+      <tr>
+        <td>Temple counter and direct billing cash</td>
+        <td>&#8377;${bankMoney(directRemaining)}</td>
+        <td><input id="bankDirectAmount" type="number" data-remaining="${directRemaining}"
+          min="0" max="${directRemaining}" step="0.01" value="0"
+          oninput="updateBankCashDepositTotal()"></td>
+      </tr>
+    </table></div>` : '<p class="hint">No cash received directly at the temple is left to deposit.</p>'}
     <h4>Available Payment In receipts</h4>
-    <div class="table-scroll"><table>
+    ${receipts.length ? `<div class="table-scroll"><table>
       <tr><th>Select</th><th>Payment In receipt</th><th>Zone</th><th>Handed in by</th><th>Received at</th><th>Remaining</th><th>Deposit amount</th></tr>
       ${receipts.map(row => `<tr>
         <td><input type="checkbox" class="bank-payment-in-check" data-id="${row.id}" onchange="bankToggleDepositRow(this)"></td>
@@ -4120,7 +4135,7 @@ async function bankCashDepositForm() {
           step="0.01" value="${Number(row.remaining)}" disabled
           oninput="updateBankCashDepositTotal()"></td>
       </tr>`).join('')}
-    </table></div>
+    </table></div>` : '<p class="hint">No Payment In receipts are left to deposit.</p>'}
     <p class="hint">Selected total: <strong id="bankCashSelectedTotal">&#8377;0.00</strong></p>
     <div class="toolbar"><button class="primary" onclick="bankSaveCashDeposit()">Save cash deposit</button>
       <button class="action" onclick="closeModal()">Cancel</button></div>`);
@@ -4135,13 +4150,14 @@ function bankToggleDepositRow(checkbox) {
 }
 
 function updateBankCashDepositTotal() {
-  const total = [...document.querySelectorAll('.bank-payment-in-check:checked')]
+  const receiptTotal = [...document.querySelectorAll('.bank-payment-in-check:checked')]
     .reduce((sum, checkbox) => {
       const input = document.querySelector(`.bank-payment-in-amount[data-id="${checkbox.dataset.id}"]`);
       return sum + (Number(input?.value) || 0);
     }, 0);
+  const directTotal = Number(document.getElementById('bankDirectAmount')?.value) || 0;
   const output = document.getElementById('bankCashSelectedTotal');
-  if (output) output.innerHTML = '&#8377;' + bankMoney(total);
+  if (output) output.innerHTML = '&#8377;' + bankMoney(receiptTotal + directTotal);
 }
 
 async function bankSaveCashDeposit() {
@@ -4154,16 +4170,27 @@ async function bankSaveCashDeposit() {
       remaining: Number(input?.dataset.remaining || 0),
     };
   });
+  const directInput = document.getElementById('bankDirectAmount');
+  const directAmount = Number(directInput?.value) || 0;
+  const directRemaining = Number(directInput?.dataset.remaining || 0);
   const bankReceiptNumber = document.getElementById('bankCashReceipt')?.value.trim();
   const depositedBy = document.getElementById('bankCashDepositor')?.value.trim();
   const depositedAt = document.getElementById('bankCashDate')?.value;
-  if (!bankReceiptNumber || !depositedBy || !depositedAt || !items.length) {
-    toast('Enter the bank receipt, depositor and date/time, then select Payment In receipts', 'error');
+  if (!bankReceiptNumber || !depositedBy || !depositedAt) {
+    toast('Enter the bank receipt, depositor and date/time', 'error');
+    return;
+  }
+  if (!items.length && !(directAmount > 0)) {
+    toast('Select a Payment In receipt or enter direct temple cash to deposit', 'error');
     return;
   }
   const invalid = items.find(item => !(item.amount > 0) || item.amount > item.remaining + 0.009);
   if (invalid) {
     toast('Each selected receipt needs a deposit amount up to its remaining cash', 'error');
+    return;
+  }
+  if (directAmount < 0 || directAmount > directRemaining + 0.009) {
+    toast('Direct temple cash must be between zero and the remaining cash', 'error');
     return;
   }
   try {
@@ -4174,6 +4201,7 @@ async function bankSaveCashDeposit() {
         deposited_by: depositedBy,
         deposited_at: depositedAt,
         items: items.map(({ payment_in_id, amount }) => ({ payment_in_id, amount })),
+        direct_amount: directAmount,
       },
     });
     closeModal();

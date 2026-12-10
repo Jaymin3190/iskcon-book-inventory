@@ -168,6 +168,77 @@ class BankDepositTests(unittest.TestCase):
                 [2],
             )
 
+    def test_direct_temple_cash_is_counted_and_can_be_partly_deposited(self):
+        self.db.execute(
+            """INSERT INTO invoices
+                   (id, invoice_number, location_id, payment_mode, status, total, cashier_id)
+               VALUES (9001, 'INV-temple-9001', 1, 'cash', 'paid', 300, 2)"""
+        )
+        self.db.execute(
+            """INSERT INTO invoice_payments (invoice_id, amount, method, received_by)
+               VALUES (9001, 300, 'cash', 2)"""
+        )
+        self.db.commit()
+
+        with self.client_for(self.super_admin) as admin:
+            overview = admin.get("/api/bank/overview").json()
+            self.assertEqual(overview["payment_in_received"], 150)
+            self.assertEqual(overview["direct_cash_received"], 300)
+            self.assertEqual(overview["direct_cash_remaining"], 300)
+            self.assertEqual(overview["cash_with_temple"], 450)
+
+            first = admin.post(
+                "/api/bank/cash-deposits",
+                json={
+                    "bank_receipt_number": "BANK-D1",
+                    "deposited_by": "Temple Treasurer",
+                    "deposited_at": "2026-12-04T10:30",
+                    "direct_amount": 120,
+                },
+            )
+            self.assertEqual(first.status_code, 200)
+            self.assertEqual(first.json()["amount"], 120)
+
+            after_first = admin.get("/api/bank/overview").json()
+            self.assertEqual(after_first["cash_deposited"], 120)
+            self.assertEqual(after_first["direct_cash_deposited"], 120)
+            self.assertEqual(after_first["direct_cash_remaining"], 180)
+            self.assertEqual(after_first["cash_with_temple"], 150 + 180)
+            self.assertEqual(after_first["cash_deposits"][0]["direct_amount"], 120)
+
+            over = admin.post(
+                "/api/bank/cash-deposits",
+                json={
+                    "bank_receipt_number": "BANK-D2",
+                    "deposited_by": "Temple Treasurer",
+                    "deposited_at": "2026-12-04T10:40",
+                    "direct_amount": 200,
+                },
+            )
+            self.assertEqual(over.status_code, 409)
+
+            mixed = admin.post(
+                "/api/bank/cash-deposits",
+                json={
+                    "bank_receipt_number": "BANK-D3",
+                    "deposited_by": "Temple Treasurer",
+                    "deposited_at": "2026-12-04T11:00",
+                    "items": [{"payment_in_id": 1, "amount": 100}],
+                    "direct_amount": 180,
+                },
+            )
+            self.assertEqual(mixed.status_code, 200)
+            self.assertEqual(mixed.json()["amount"], 280)
+
+            final = admin.get("/api/bank/overview").json()
+            self.assertEqual(final["cash_deposited"], 400)
+            self.assertEqual(final["direct_cash_remaining"], 0)
+            self.assertEqual(final["cash_with_temple"], 50)
+            self.assertEqual(
+                [row["id"] for row in final["available_payment_in"]],
+                [2],
+            )
+
     def test_non_super_admins_cannot_access_bank_tracking(self):
         for user in (self.temple, self.zone_leader):
             with self.client_for(user) as client:

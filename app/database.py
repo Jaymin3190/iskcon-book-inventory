@@ -7,7 +7,7 @@ from .services.profile import PROFILES, PROFILE_TABLES
 
 # Bump this whenever a migration rewrites existing data. A database that is
 # older than this version is backed up before the migration runs.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 BACKUP_KEEP = 5
 
 SCHEMA = """
@@ -241,6 +241,7 @@ CREATE TABLE IF NOT EXISTS bank_cash_deposits (
     deposited_by TEXT NOT NULL,
     deposited_at TEXT NOT NULL,
     amount NUMERIC NOT NULL CHECK (amount > 0),
+    direct_amount NUMERIC NOT NULL DEFAULT 0,
     recorded_by INTEGER NOT NULL REFERENCES users(id),
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     profile TEXT NOT NULL DEFAULT 'marathon'
@@ -607,6 +608,17 @@ def _migrate_bank_deposit_items(conn):
     conn.execute("DROP TABLE bank_cash_deposit_items_legacy")
 
 
+def _migrate_bank_direct_amount(conn):
+    """Track how much of a bank deposit is cash the temple took directly."""
+    columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(bank_cash_deposits)")
+    }
+    if "direct_amount" not in columns:
+        conn.execute(
+            "ALTER TABLE bank_cash_deposits ADD COLUMN direct_amount NUMERIC NOT NULL DEFAULT 0"
+        )
+
+
 
 def _migrate_transfer_numbers(conn):
     """Use short, human-friendly request numbers such as TRF-0001."""
@@ -824,6 +836,7 @@ def init_db():
     _migrate_distributor_online_bills(conn)
     _migrate_cash_submission_items(conn)
     _migrate_bank_deposit_items(conn)
+    _migrate_bank_direct_amount(conn)
     _migrate_transfer_numbers(conn)
     _migrate_book_profiles(conn)
     _migrate_profile_scoping(conn)
