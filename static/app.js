@@ -1,4 +1,4 @@
-const state = { token: localStorage.getItem('tk') || '', user: null, activeTab: 'dashboard', profile: 'marathon', profileLabel: 'Marathon', profileOptions: [], books: [], scCountId: null, cart: [], distributorSales: [], locations: [], posDistributors: [], zones: [], zoneDistributors: [], auditRows: [], stockRows: [], damagedRows: [], payZoneAdmins: [], payPendingRows: [], payPendingPicked: new Set(), invoicePdf: null, dailyZoneDays: 14, salesSummary: null, reportBestSellers: [], reportZoneId: null, reportPreset: 'this_month', reportFrom: '', reportTo: '', bankOverview: null };
+const state = { token: localStorage.getItem('tk') || '', user: null, activeTab: 'dashboard', profile: 'marathon', profileLabel: 'Marathon', profileOptions: [], books: [], scCountId: null, cart: [], distributorSales: [], distributorSummary: [], locations: [], posDistributors: [], zones: [], zoneDistributors: [], auditRows: [], stockRows: [], damagedRows: [], payZoneAdmins: [], payPendingRows: [], payPendingPicked: new Set(), invoicePdf: null, dailyZoneDays: 14, salesSummary: null, reportZoneId: null, reportPreset: 'this_month', reportFrom: '', reportTo: '', bankOverview: null };
 
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
@@ -5487,8 +5487,8 @@ async function reports() {
   const canViewDistributorSales = hasAnyRole('super_admin', 'zone_admin');
   const canViewSalesSummary = hasAnyRole('super_admin');
   const canViewZoneBooks = hasAnyRole('super_admin', 'zone_admin');
-  const [byBook, distributorSales, salesSummary, zones] = await Promise.all([
-    canViewSalesSummary ? Promise.resolve([]) : api('/api/reports/sales-by-book?' + query),
+  const [distributorSummary, distributorSales, salesSummary, zones] = await Promise.all([
+    api('/api/reports/distributor-summary?' + query),
     canViewDistributorSales ? api('/api/reports/distributor-sales?' + query) : Promise.resolve([]),
     canViewSalesSummary ? api('/api/reports/sales-summary?' + query) : Promise.resolve(null),
     canViewZoneBooks ? api('/api/reports/zones') : Promise.resolve([]),
@@ -5510,9 +5510,7 @@ async function reports() {
   }
   state.salesSummary = salesSummary;
   state.distributorSales = distributorSales;
-  state.reportBestSellers = canViewSalesSummary
-    ? (salesSummary?.best_sellers || [])
-    : byBook;
+  state.distributorSummary = distributorSummary;
 
   const preset = state.reportPreset || 'this_month';
   const presetOptions = [
@@ -5568,15 +5566,15 @@ async function reports() {
     </div>`;
   }
 
-  const bestSellersHtml = `<div class="card report-card">
+  const distributorSummaryHtml = `<div class="card report-card">
     <div class="report-card-head">
-      <h2>Best sellers</h2>
+      <h2>Distributor sales summary</h2>
       <div class="report-actions">
-        <button class="action" onclick="exportBestSellersCsv()">Export CSV</button>
+        <button class="action" onclick="exportDistributorSummaryCsv()">Export CSV</button>
       </div>
     </div>
-    <p class="hint">Books ranked by units sold in the selected period.</p>
-    ${renderBestSellers(state.reportBestSellers)}
+    <p class="hint">Online is the combined UPI and Razorpay amount; UPI shows direct UPI only.</p>
+    ${renderDistributorSummary(distributorSummary)}
   </div>`;
 
   let locationsHtml = '';
@@ -5625,7 +5623,7 @@ async function reports() {
   document.getElementById('content').innerHTML = `
     ${controlsHtml}
     ${salesSummaryHtml}
-    ${bestSellersHtml}
+    ${distributorSummaryHtml}
     ${locationsHtml}
     ${dailyHtml}
     ${distributorSalesHtml}
@@ -5637,9 +5635,6 @@ function renderSalesSummary(summary) {
   if (!summary) return '<p class="hint">No sales summary available.</p>';
   const previous = summary.previous || {};
   const modes = summary.payment_modes || [];
-  const topBook = summary.top_book
-    ? `${esc(summary.top_book.title)} <span class="hint">(${summary.top_book.qty_sold} copies)</span>`
-    : '\u2014';
   return `
     <div class="stats">
       <div class="stat"><div class="num">${summary.books_sold}</div><div class="lbl">Books sold</div>${reportDelta(summary.books_sold, previous.books_sold)}</div>
@@ -5647,7 +5642,6 @@ function renderSalesSummary(summary) {
       <div class="stat"><div class="num">\u20B9${reportMoney(summary.total)}</div><div class="lbl">Total sum</div>${reportDelta(summary.total, previous.total, true)}</div>
       <div class="stat"><div class="num">${summary.invoice_count}</div><div class="lbl">Bills</div>${reportDelta(summary.invoice_count, previous.invoice_count)}</div>
       <div class="stat"><div class="num">\u20B9${reportMoney(summary.average_bill)}</div><div class="lbl">Average bill</div></div>
-      <div class="stat"><div class="num report-top-book">${topBook}</div><div class="lbl">Top book</div></div>
     </div>
     <h3>Payment modes</h3>
     <div class="table-scroll report-table-scroll"><table class="sortable-table">
@@ -5657,18 +5651,24 @@ function renderSalesSummary(summary) {
     </table></div>`;
 }
 
-function renderBestSellers(rows) {
-  if (!rows || !rows.length) return '<p class="hint">No books were sold in this period.</p>';
-  const totalQty = rows.reduce((sum, row) => sum + Number(row.qty_sold || 0), 0);
-  const totalRevenue = rows.reduce((sum, row) => sum + Number(row.revenue || 0), 0);
+function renderDistributorSummary(rows) {
+  if (!rows || !rows.length) return '<p class="hint">No distributor sales found for this period.</p>';
+  const totals = rows.reduce((sum, row) => {
+    ['invoice_count', 'books_sold', 'online_total', 'upi_total', 'razorpay_total', 'total_sales']
+      .forEach(key => { sum[key] = (sum[key] || 0) + Number(row[key] || 0); });
+    return sum;
+  }, {});
   return `<div class="table-scroll report-table-scroll"><table class="sortable-table">
-    <tr><th>#</th><th>Book</th><th>Barcode</th><th>Units sold</th><th>Revenue</th><th>Revenue share</th></tr>
-    ${rows.map((book, index) => `<tr>
-      <td>${index + 1}</td><td>${esc(book.title)}</td><td>${esc(book.barcode)}</td>
-      <td>${book.qty_sold}</td><td>\u20B9${reportMoney(book.revenue)}</td>
-      <td>${totalRevenue ? (Number(book.revenue || 0) / totalRevenue * 100).toFixed(1) : '0.0'}%</td>
+    <tr><th>Distributor</th><th>Bills</th><th>Books sold</th><th>Online (UPI + Razorpay)</th><th>UPI</th><th>Razorpay</th><th>Total sales</th></tr>
+    ${rows.map(row => `<tr>
+      <td>${esc(row.distributor_name)}<span class="cart-book-barcode">${esc(row.distributor_username)}</span></td>
+      <td>${row.invoice_count}</td><td>${row.books_sold}</td>
+      <td>\u20B9${reportMoney(row.online_total)}</td><td>\u20B9${reportMoney(row.upi_total)}</td>
+      <td>\u20B9${reportMoney(row.razorpay_total)}</td><td><strong>\u20B9${reportMoney(row.total_sales)}</strong></td>
     </tr>`).join('')}
-    <tr class="report-total-row"><th></th><th>Total</th><th></th><th>${totalQty}</th><th>\u20B9${reportMoney(totalRevenue)}</th><th>100%</th></tr>
+    <tr class="report-total-row"><th>Total</th><th>${totals.invoice_count}</th><th>${totals.books_sold}</th>
+      <th>\u20B9${reportMoney(totals.online_total)}</th><th>\u20B9${reportMoney(totals.upi_total)}</th>
+      <th>\u20B9${reportMoney(totals.razorpay_total)}</th><th>\u20B9${reportMoney(totals.total_sales)}</th></tr>
   </table></div>`;
 }
 
@@ -5765,7 +5765,6 @@ function exportSalesSummaryCsv() {
     ['Collected', summary.collected],
     ['Bills', summary.invoice_count],
     ['Average bill', summary.average_bill],
-    ['Top book', summary.top_book ? `${summary.top_book.title} (${summary.top_book.qty_sold})` : ''],
   ].forEach(([label, value]) => lines.push([csvCell(label), csvCell(value)].join(',')));
   lines.push('');
   reportCsvHeader(lines, 'Payment modes', ['Payment mode', 'Amount', 'Share %']);
@@ -5776,13 +5775,15 @@ function exportSalesSummaryCsv() {
   downloadText(`sales-summary-${summary.from}-to-${summary.to}.csv`, lines.join('\r\n'));
 }
 
-function exportBestSellersCsv() {
-  const rows = state.reportBestSellers || [];
-  if (!rows.length) { toast('No best sellers to export', 'error'); return; }
+function exportDistributorSummaryCsv() {
+  const rows = state.distributorSummary || [];
+  if (!rows.length) { toast('No distributor sales to export', 'error'); return; }
   const { from, to } = ensureReportRange();
-  downloadCsv(`best-sellers-${from}-to-${to}.csv`, [
-    ['title', 'Book'], ['barcode', 'Barcode'], ['qty_sold', 'Units sold'],
-    ['revenue', 'Revenue'],
+  downloadCsv(`distributor-summary-${from}-to-${to}.csv`, [
+    ['distributor_name', 'Distributor'], ['distributor_username', 'Username'],
+    ['invoice_count', 'Bills'], ['books_sold', 'Books sold'],
+    ['online_total', 'Online (UPI + Razorpay)'], ['upi_total', 'UPI'],
+    ['razorpay_total', 'Razorpay'], ['total_sales', 'Total sales'],
   ], rows);
 }
 
@@ -5810,7 +5811,7 @@ function exportDailyCsv() {
 
 function exportAllReports() {
   const summary = state.salesSummary;
-  const bestSellers = state.reportBestSellers || [];
+  const distributorSummary = state.distributorSummary || [];
   const distributorSales = state.distributorSales || [];
   const { from, to } = ensureReportRange();
   const lines = [];
@@ -5858,9 +5859,13 @@ function exportAllReports() {
     lines.push('');
   }
 
-  reportCsvHeader(lines, 'Best sellers', ['Book', 'Barcode', 'Units sold', 'Revenue']);
-  bestSellers.forEach(row => lines.push([
-    row.title, row.barcode, row.qty_sold, row.revenue,
+  reportCsvHeader(lines, 'Distributor sales summary', [
+    'Distributor', 'Username', 'Bills', 'Books sold', 'Online (UPI + Razorpay)',
+    'UPI', 'Razorpay', 'Total sales',
+  ]);
+  distributorSummary.forEach(row => lines.push([
+    row.distributor_name, row.distributor_username, row.invoice_count, row.books_sold,
+    row.online_total, row.upi_total, row.razorpay_total, row.total_sales,
   ].map(csvCell).join(',')));
   lines.push('');
 

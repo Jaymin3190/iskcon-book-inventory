@@ -5,7 +5,7 @@ from fastapi import HTTPException
 
 from app.auth import require_roles
 from app.database import SCHEMA
-from app.routers.reports import sales_summary_report
+from app.routers.reports import distributor_summary_report, sales_summary_report
 
 
 class SalesSummaryTests(unittest.TestCase):
@@ -118,6 +118,56 @@ class SalesSummaryTests(unittest.TestCase):
         self.assertEqual(result["books_sold"], 4)
         self.assertEqual(result["upi_total"], 800)
         self.assertEqual(result["total"], 800)
+
+    def test_distributor_summary_counts_books_and_payment_methods_without_double_counting_sales(self):
+        self.db.execute(
+            "UPDATE invoices SET cashier_id = 2 WHERE id = 1"
+        )
+        self.db.execute(
+            "UPDATE invoices SET distributor_id = 2 WHERE id IN (2, 3)"
+        )
+        self.db.execute(
+            """INSERT INTO invoice_items
+                   (invoice_id, book_id, qty, unit_price, unit_cost, line_total)
+               VALUES (2, 1, 4, 100, 60, 400)"""
+        )
+        self.db.commit()
+
+        result = distributor_summary_report(
+            frm="2026-11-10", to="2026-11-14", db=self.db, user=self.super_admin
+        )
+
+        self.assertEqual(len(result), 1)
+        distributor = result[0]
+        self.assertEqual(distributor["distributor_name"], "Zone A Admin")
+        self.assertEqual(distributor["invoice_count"], 3)
+        self.assertEqual(distributor["books_sold"], 10)
+        self.assertEqual(distributor["total_sales"], 1000)
+        self.assertEqual(distributor["upi_total"], 300)
+        self.assertEqual(distributor["razorpay_total"], 500)
+        self.assertEqual(distributor["online_total"], 800)
+
+    def test_distributor_summary_is_limited_to_the_users_invoice_locations(self):
+        self.db.execute(
+            "UPDATE invoices SET cashier_id = 2 WHERE id = 1"
+        )
+        self.db.execute(
+            "UPDATE invoices SET distributor_id = 2 WHERE id IN (2, 3)"
+        )
+        self.db.execute(
+            "UPDATE invoices SET distributor_id = 2 WHERE id = 4"
+        )
+        self.db.commit()
+
+        result = distributor_summary_report(
+            frm="2026-11-10", to="2026-11-14", db=self.db, user=self.zone_admin
+        )
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["invoice_count"], 3)
+        self.assertEqual(result[0]["books_sold"], 6)
+        self.assertEqual(result[0]["total_sales"], 1000)
+        self.assertEqual(result[0]["online_total"], 800)
 
     def test_sales_summary_includes_previous_period_totals(self):
         result = sales_summary_report(

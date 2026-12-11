@@ -164,6 +164,63 @@ def sales_by_book(frm: str = None, to: str = None, location_id: int = None, db=D
     return [dict(r) for r in db.execute(sql, params).fetchall()]
 
 
+@router.get("/api/reports/distributor-summary")
+def distributor_summary_report(
+    frm: str = None,
+    to: str = None,
+    db=Depends(get_db),
+    user=Depends(require_roles("super_admin", "zone_admin", "temple")),
+):
+    today = now_ist().date()
+    from_date = _report_date(frm, today.replace(day=1))
+    to_date = _report_date(to, today)
+    if from_date > to_date:
+        raise HTTPException(400, "From date must not be after To date")
+
+    ids = sorted(i for i in invoice_location_ids(db, user) if i is not None)
+    if not ids:
+        return []
+
+    rows = db.execute(
+        f"""SELECT u.id AS distributor_id, u.name AS distributor_name,
+                   u.username AS distributor_username,
+                   COUNT(DISTINCT i.id) AS invoice_count,
+                   COALESCE(SUM(ii.books_sold),0) AS books_sold,
+                   COALESCE(SUM(i.total),0) AS total_sales,
+                   COALESCE(SUM(CASE WHEN i.payment_mode = 'upi'
+                                      AND i.razorpay_qr_code_id IS NULL
+                                     THEN i.total ELSE 0 END),0) AS upi_total,
+                   COALESCE(SUM(CASE WHEN i.razorpay_qr_code_id IS NOT NULL
+                                     THEN i.total ELSE 0 END),0) AS razorpay_total
+              FROM invoices i
+              JOIN users u ON u.id = COALESCE(i.distributor_id, i.cashier_id)
+                           AND u.role IN ('distributor', 'zone_admin')
+              LEFT JOIN (
+                  SELECT invoice_id, SUM(qty) AS books_sold
+                    FROM invoice_items
+                   GROUP BY invoice_id
+              ) ii ON ii.invoice_id = i.id
+             WHERE i.location_id IN ({','.join('?' * len(ids))})
+               AND i.status IN {SETTLED_SQL}
+               AND {profile_condition(db, 'i.profile')}
+               AND date(i.created_at, '+5 hours', '+30 minutes') >= ?
+               AND date(i.created_at, '+5 hours', '+30 minutes') <= ?
+             GROUP BY u.id, u.name, u.username
+             ORDER BY books_sold DESC, total_sales DESC, u.name""",
+        ids + [from_date.isoformat(), to_date.isoformat()],
+    ).fetchall()
+    result = []
+    for row in rows:
+        data = dict(row)
+        data["invoice_count"] = int(data["invoice_count"] or 0)
+        data["books_sold"] = int(data["books_sold"] or 0)
+        for key in ("total_sales", "upi_total", "razorpay_total"):
+            data[key] = round(float(data[key] or 0), 2)
+        data["online_total"] = round(data["upi_total"] + data["razorpay_total"], 2)
+        result.append(data)
+    return result
+
+
 def _report_date(value, fallback):
     if not value:
         return fallback
