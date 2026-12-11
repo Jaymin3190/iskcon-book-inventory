@@ -191,7 +191,9 @@ def distributor_summary_report(
                                       AND i.razorpay_qr_code_id IS NULL
                                      THEN i.total ELSE 0 END),0) AS upi_total,
                    COALESCE(SUM(CASE WHEN i.razorpay_qr_code_id IS NOT NULL
-                                     THEN i.total ELSE 0 END),0) AS razorpay_total
+                                     THEN i.total ELSE 0 END),0) AS razorpay_total,
+                   COALESCE(SUM(CASE WHEN i.payment_mode = 'cash'
+                                     THEN i.total ELSE 0 END),0) AS cash_total
               FROM invoices i
               JOIN users u ON u.id = COALESCE(i.distributor_id, i.cashier_id)
                            AND u.role IN ('distributor', 'zone_admin')
@@ -214,7 +216,7 @@ def distributor_summary_report(
         data = dict(row)
         data["invoice_count"] = int(data["invoice_count"] or 0)
         data["books_sold"] = int(data["books_sold"] or 0)
-        for key in ("total_sales", "upi_total", "razorpay_total"):
+        for key in ("total_sales", "upi_total", "razorpay_total", "cash_total"):
             data[key] = round(float(data[key] or 0), 2)
         data["online_total"] = round(data["upi_total"] + data["razorpay_total"], 2)
         result.append(data)

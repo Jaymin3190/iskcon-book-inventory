@@ -5601,7 +5601,7 @@ async function reports() {
         <button class="action" onclick="exportDistributorSummaryCsv()">Export CSV</button>
       </div>
     </div>
-    <p class="hint">Online is the combined UPI and Razorpay amount; UPI shows direct UPI only.</p>
+    <p class="hint">Online is UPI and Razorpay together; Cash is bills paid in cash. Rows are sorted by books sold.</p>
     ${renderDistributorSummary(distributorSummary)}
   </div>`;
 
@@ -5682,21 +5682,22 @@ function renderSalesSummary(summary) {
 function renderDistributorSummary(rows) {
   if (!rows || !rows.length) return '<p class="hint">No distributor sales found for this period.</p>';
   const totals = rows.reduce((sum, row) => {
-    ['invoice_count', 'books_sold', 'online_total', 'upi_total', 'razorpay_total', 'total_sales']
+    ['invoice_count', 'books_sold', 'online_total', 'cash_total', 'total_sales']
       .forEach(key => { sum[key] = (sum[key] || 0) + Number(row[key] || 0); });
     return sum;
   }, {});
   return `<div class="table-scroll report-table-scroll"><table class="sortable-table">
-    <tr><th>Distributor</th><th>Bills</th><th>Books sold</th><th>Online (UPI + Razorpay)</th><th>UPI</th><th>Razorpay</th><th>Total sales</th></tr>
+    <tr><th>Distributor</th><th>Bills</th><th>Books sold</th><th>Online</th><th>Cash</th><th>Total sales</th></tr>
     ${rows.map(row => `<tr>
       <td>${esc(row.distributor_name)}<span class="cart-book-barcode">${esc(row.distributor_username)}</span></td>
       <td>${row.invoice_count}</td><td>${row.books_sold}</td>
-      <td>\u20B9${reportMoney(row.online_total)}</td><td>\u20B9${reportMoney(row.upi_total)}</td>
-      <td>\u20B9${reportMoney(row.razorpay_total)}</td><td><strong>\u20B9${reportMoney(row.total_sales)}</strong></td>
+      <td>\u20B9${reportMoney(row.online_total)}</td>
+      <td>\u20B9${reportMoney(row.cash_total)}</td>
+      <td><strong>\u20B9${reportMoney(row.total_sales)}</strong></td>
     </tr>`).join('')}
     <tr class="report-total-row"><th>Total</th><th>${totals.invoice_count}</th><th>${totals.books_sold}</th>
-      <th>\u20B9${reportMoney(totals.online_total)}</th><th>\u20B9${reportMoney(totals.upi_total)}</th>
-      <th>\u20B9${reportMoney(totals.razorpay_total)}</th><th>\u20B9${reportMoney(totals.total_sales)}</th></tr>
+      <th>\u20B9${reportMoney(totals.online_total)}</th><th>\u20B9${reportMoney(totals.cash_total)}</th>
+      <th>\u20B9${reportMoney(totals.total_sales)}</th></tr>
   </table></div>`;
 }
 
@@ -5810,8 +5811,8 @@ function exportDistributorSummaryCsv() {
   downloadCsv(`distributor-summary-${from}-to-${to}.csv`, [
     ['distributor_name', 'Distributor'], ['distributor_username', 'Username'],
     ['invoice_count', 'Bills'], ['books_sold', 'Books sold'],
-    ['online_total', 'Online (UPI + Razorpay)'], ['upi_total', 'UPI'],
-    ['razorpay_total', 'Razorpay'], ['total_sales', 'Total sales'],
+    ['online_total', 'Online (UPI + Razorpay)'], ['cash_total', 'Cash'],
+    ['total_sales', 'Total sales'],
   ], rows);
 }
 
@@ -5889,11 +5890,11 @@ function exportAllReports() {
 
   reportCsvHeader(lines, 'Distributor sales summary', [
     'Distributor', 'Username', 'Bills', 'Books sold', 'Online (UPI + Razorpay)',
-    'UPI', 'Razorpay', 'Total sales',
+    'Cash', 'Total sales',
   ]);
   distributorSummary.forEach(row => lines.push([
     row.distributor_name, row.distributor_username, row.invoice_count, row.books_sold,
-    row.online_total, row.upi_total, row.razorpay_total, row.total_sales,
+    row.online_total, row.cash_total, row.total_sales,
   ].map(csvCell).join(',')));
   lines.push('');
 

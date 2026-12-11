@@ -146,6 +146,7 @@ class SalesSummaryTests(unittest.TestCase):
         self.assertEqual(distributor["upi_total"], 300)
         self.assertEqual(distributor["razorpay_total"], 500)
         self.assertEqual(distributor["online_total"], 800)
+        self.assertEqual(distributor["cash_total"], 200)
 
     def test_distributor_summary_is_limited_to_the_users_invoice_locations(self):
         self.db.execute(
