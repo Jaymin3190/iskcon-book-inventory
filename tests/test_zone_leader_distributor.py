@@ -408,6 +408,63 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
 
         self.assertEqual(raised.exception.status_code, 400)
 
+    def test_bulk_receive_moves_several_cash_bills_to_the_zone(self):
+        from fastapi import HTTPException
+
+        distributor = self.db.execute(
+            "SELECT * FROM users WHERE id = 3"
+        ).fetchone()
+        first = self.bill(distributor)
+        second = self.bill(distributor)
+
+        result = pos.receive_distributor_cash_bulk(
+            pos.DistributorCashBulkIn(
+                invoice_ids=[first["invoice_id"], second["invoice_id"]]
+            ),
+            db=self.db,
+            user=self.zone_leader,
+        )
+        self.assertEqual(result["invoice_count"], 2)
+        self.assertEqual(result["total"], 200)
+        for billed in (first, second):
+            invoice = pos.get_invoice(
+                billed["invoice_id"], db=self.db, user=self.super_admin
+            )
+            self.assertEqual(invoice["distributor_cash"], 0)
+            self.assertEqual(invoice["cash_remittable"], 100)
+
+        # A bill whose cash the zone already holds cannot be received twice.
+        with self.assertRaises(HTTPException) as again:
+            pos.receive_distributor_cash_bulk(
+                pos.DistributorCashBulkIn(invoice_ids=[first["invoice_id"]]),
+                db=self.db,
+                user=self.zone_leader,
+            )
+        self.assertEqual(again.exception.status_code, 409)
+
+        # One handover must belong to a single distributor.
+        self.db.execute(
+            """INSERT INTO users (id, username, password_hash, name, role, zone_id)
+               VALUES (5, 'dist-b', 'not-used', 'Distributor B', 'distributor', 2)"""
+        )
+        self.db.commit()
+        other_distributor = self.db.execute(
+            "SELECT * FROM users WHERE id = 5"
+        ).fetchone()
+        third = self.bill(distributor)
+        fourth = self.bill(other_distributor)
+
+        with self.assertRaises(HTTPException) as mixed:
+            pos.receive_distributor_cash_bulk(
+                pos.DistributorCashBulkIn(
+                    invoice_ids=[third["invoice_id"], fourth["invoice_id"]]
+                ),
+                db=self.db,
+                user=self.zone_leader,
+            )
+        self.assertEqual(mixed.exception.status_code, 400)
+        self.assertIn("one distributor", mixed.exception.detail)
+
 
 if __name__ == "__main__":
     unittest.main()

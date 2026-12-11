@@ -3370,9 +3370,10 @@ async function invoiceList() {
   const canDeleteAny = hasAnyRole('super_admin', 'zone_admin');
   openModal(`<h3>Invoice history</h3>
     ${hasAnyRole('super_admin', 'zone_admin') ? `<div class="toolbar" style="margin-top:0;margin-bottom:10px">
-      <button class="primary" onclick="invoiceBulkCollect()">Collect credit bills</button>
+      <button class="primary" onclick="invoiceBulkReceiveCash()">Receive cash from distributor</button>
+      <button class="action" onclick="invoiceBulkCollect()">Collect credit bills</button>
     </div>` : ''}
-    <p class="hint">Super admins see every bill. Zone admins see bills for their own zone only. Distributors see bills credited to them. &ldquo;Due to zone&rdquo; means the distributor still holds the cash &mdash; use Receive cash to record handing it to the zone leader. &ldquo;Pending to temple&rdquo; means the zone team holds the cash and has to deposit it &mdash; use Hand over cash (or Payments &rarr; Payment In). Once the temple has the money the bill is Settled. Credit bills are settled with Collect credit.</p>
+    <p class="hint">Super admins see every bill. Zone admins see bills for their own zone only. Distributors see bills credited to them. &ldquo;Due to zone&rdquo; means the distributor still holds the cash &mdash; use Receive cash (or Receive cash from distributor for several bills at once) to record handing it to the zone leader. &ldquo;Pending to temple&rdquo; means the zone team holds the cash and has to deposit it &mdash; use Hand over cash (or Payments &rarr; Payment In). Once the temple has the money the bill is Settled. Credit bills are settled with Collect credit.</p>
     <div id="invoiceHistoryTable" class="table-scroll"><table class="sortable-table">
       <tr><th>Invoice</th><th>Date</th><th>Billed by</th><th>Location</th><th>Bill area</th><th>Customer</th><th>Payment</th><th>Status</th><th>Total</th><th>Received</th><th>Due</th><th data-sort="off">Actions</th></tr>
       ${rows.map(i => `<tr class="clickable-row" onclick="rowOpen(event, 'invoiceDetail', ${i.id})">
@@ -3793,6 +3794,139 @@ async function invoiceBulkCollectSave() {
     if (errorEl) errorEl.textContent = e.message;
   } finally {
     endSubmit('bulk', 'bulkSubmit');
+  }
+}
+
+let invoiceBulkCashState = null;
+
+function invoiceBulkCashBills() {
+  const s = invoiceBulkCashState;
+  if (!s) return [];
+  return s.invoices
+    .filter(inv => invoiceBulkKey(inv) === Number(s.distributorId))
+    .sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')) || a.id - b.id);
+}
+
+function invoiceBulkCashTotals() {
+  if (!invoiceBulkCashState) return { selected: [], total: 0 };
+  const bills = invoiceBulkCashBills();
+  const selected = bills.filter(inv => invoiceBulkCashState.selected.has(Number(inv.id)));
+  const total = Math.round(selected.reduce((sum, inv) => sum + Number(inv.distributor_cash || 0), 0) * 100) / 100;
+  return { selected, total };
+}
+
+async function invoiceBulkReceiveCash() {
+  let rows;
+  try { rows = await api('/api/pos/invoices'); }
+  catch (e) { toast(e.message, 'error'); return; }
+  const invoices = rows.filter(inv => canReceiveDistributorCash(inv) && invoiceBulkKey(inv) != null);
+  if (!invoices.length) {
+    toast('No distributor cash is waiting to be received', 'info');
+    return;
+  }
+  const distributors = new Map();
+  for (const inv of invoices) {
+    const id = invoiceBulkKey(inv);
+    if (!distributors.has(id)) {
+      distributors.set(id, inv.distributor_name || inv.cashier_name || `Distributor / zone leader ${id}`);
+    }
+  }
+  invoiceBulkCashState = {
+    invoices,
+    distributors: [...distributors.entries()]
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name)),
+    distributorId: [...distributors.keys()][0],
+    selected: new Set(),
+  };
+  invoiceBulkCashSelectDistributor(invoiceBulkCashState.distributorId);
+}
+
+function invoiceBulkCashSelectDistributor(value) {
+  if (!invoiceBulkCashState) return;
+  invoiceBulkCashState.distributorId = Number(value);
+  invoiceBulkCashState.selected = new Set(invoiceBulkCashBills().map(inv => Number(inv.id)));
+  renderInvoiceBulkReceiveCash();
+}
+
+function renderInvoiceBulkReceiveCash() {
+  const s = invoiceBulkCashState;
+  if (!s) return;
+  const bills = invoiceBulkCashBills();
+  const { selected, total } = invoiceBulkCashTotals();
+  const options = s.distributors.map(d =>
+    `<option value="${d.id}" ${Number(s.distributorId) === Number(d.id) ? 'selected' : ''}>${esc(d.name)}</option>`
+  ).join('');
+  const rows = bills.map(inv => `<tr>
+      <td><input type="checkbox" data-bill="${inv.id}" ${s.selected.has(Number(inv.id)) ? 'checked' : ''} onchange="invoiceBulkCashToggle(${inv.id}, this.checked)"></td>
+      <td>${esc(inv.invoice_number)}</td>
+      <td>${esc(formatAuditTime(inv.created_at))}</td>
+      <td>${esc(inv.customer_name || '—')}</td>
+      <td>&#8377;${Number(inv.total).toFixed(2)}</td>
+      <td><strong>&#8377;${Number(inv.distributor_cash || 0).toFixed(2)}</strong></td>
+    </tr>`).join('') || '<tr><td colspan="6" class="hint">No cash bills are with this distributor.</td></tr>';
+  openModal(`<h3>Receive cash from distributor / leader</h3>
+    <p class="hint">Tick every bill whose cash the distributor handed to the zone leader. The full cash amount on each bill is received; it then becomes Pending to temple until it is deposited.</p>
+    <div class="form-row"><label>Distributor / zone leader</label>
+      <select id="bulkCashDistributor" onchange="invoiceBulkCashSelectDistributor(this.value)">${options}</select>
+    </div>
+    <div class="table-scroll"><table>
+      <tr><th></th><th>Invoice</th><th>Date</th><th>Customer</th><th>Bill total</th><th>Cash with distributor</th></tr>
+      ${rows}
+    </table></div>
+    <div class="mini-stats">
+      <div class="mini-stat"><div class="num" id="bulkCashCount">${selected.length}</div><div class="lbl">Bills selected</div></div>
+      <div class="mini-stat"><div class="num" id="bulkCashTotal">&#8377;${total.toFixed(2)}</div><div class="lbl">Cash received</div></div>
+    </div>
+    <div class="form-row"><label>Note</label>
+      <input id="bulkCashNote" type="text" placeholder="Optional">
+    </div>
+    <p id="bulkCashError" class="error"></p>
+    <div class="toolbar">
+      <button id="bulkCashSubmit" class="primary" ${selected.length ? '' : 'disabled'} onclick="invoiceBulkReceiveCashSave()">Receive &#8377;${total.toFixed(2)}</button>
+      <button class="action" onclick="invoiceList()">Cancel</button>
+    </div>`);
+}
+
+function invoiceBulkCashToggle(invoiceId, checked) {
+  if (!invoiceBulkCashState) return;
+  const id = Number(invoiceId);
+  if (checked) invoiceBulkCashState.selected.add(id);
+  else invoiceBulkCashState.selected.delete(id);
+  const { selected, total } = invoiceBulkCashTotals();
+  const count = document.getElementById('bulkCashCount');
+  if (count) count.textContent = String(selected.length);
+  const totalEl = document.getElementById('bulkCashTotal');
+  if (totalEl) totalEl.innerHTML = '&#8377;' + total.toFixed(2);
+  const button = document.getElementById('bulkCashSubmit');
+  if (button) {
+    button.disabled = !selected.length;
+    button.textContent = selected.length ? `Receive \u20b9${total.toFixed(2)}` : 'Receive';
+  }
+}
+
+async function invoiceBulkReceiveCashSave() {
+  const s = invoiceBulkCashState;
+  if (!s) return;
+  const { selected } = invoiceBulkCashTotals();
+  const errorEl = document.getElementById('bulkCashError');
+  if (!selected.length) {
+    if (errorEl) errorEl.textContent = 'Tick at least one bill to receive';
+    return;
+  }
+  if (!beginSubmit('bulkCash', 'bulkCashSubmit', 'Receiving…')) return;
+  try {
+    const res = await api('/api/pos/invoices/distributor-cash/bulk', { method: 'POST', body: {
+      invoice_ids: selected.map(inv => inv.id),
+      note: document.getElementById('bulkCashNote')?.value.trim() || '',
+    }});
+    toast(`Received \u20b9${money(res.total)} across ${res.invoice_count} bill${res.invoice_count === 1 ? '' : 's'}`, 'success');
+    invoiceBulkCashState = null;
+    invoiceList();
+  } catch (e) {
+    if (errorEl) errorEl.textContent = e.message;
+  } finally {
+    endSubmit('bulkCash', 'bulkCashSubmit');
   }
 }
 

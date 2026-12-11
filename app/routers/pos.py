@@ -234,6 +234,11 @@ class DistributorCashIn(BaseModel):
     note: Optional[str] = None
 
 
+class DistributorCashBulkIn(BaseModel):
+    invoice_ids: list[int]
+    note: Optional[str] = None
+
+
 class InvoiceEditItemIn(BaseModel):
     barcode: str
     qty: int
@@ -988,6 +993,105 @@ def receive_invoice_payment(
         "amount_paid": new_paid,
         "balance_due": max(0, round(total - new_paid, 2)),
         "status": status,
+    }
+
+
+@router.post("/invoices/distributor-cash/bulk")
+def receive_distributor_cash_bulk(
+    data: DistributorCashBulkIn,
+    db=Depends(get_db),
+    user=Depends(require_roles("super_admin", "zone_admin")),
+):
+    """Receive a distributor's cash for several bills in one go.
+
+    Each selected bill is received in full, because the distributor is handing
+    over cash already collected from customers. The money then becomes Pending
+    to temple and can be handed over in Payment In.
+    """
+    invoice_ids = list(dict.fromkeys(data.invoice_ids or []))
+    if not invoice_ids:
+        raise HTTPException(400, "Select at least one bill to receive")
+    if len(invoice_ids) > 200:
+        raise HTTPException(400, "Select fewer bills")
+    placeholders = ",".join("?" * len(invoice_ids))
+    rows = db.execute(
+        f"""SELECT i.*, u.role AS cashier_role
+              FROM invoices i
+              LEFT JOIN users u ON u.id = i.cashier_id
+             WHERE i.id IN ({placeholders}) AND i.profile = ?""",
+        invoice_ids + [get_active_profile(db)],
+    ).fetchall()
+    by_id = {row["id"]: row for row in rows}
+    if len(by_id) != len(invoice_ids):
+        raise HTTPException(404, "Invoice not found")
+
+    allowed = set(invoice_location_ids(db, user))
+    distributor_keys = set()
+    pending = []
+    for invoice_id in invoice_ids:
+        inv = by_id[invoice_id]
+        if inv["location_id"] not in allowed:
+            raise HTTPException(403, "Forbidden")
+        if inv["razorpay_qr_code_id"] or inv["status"] in ("pending", "failed"):
+            raise HTTPException(409, f"{inv['invoice_number']} has no distributor cash to receive")
+        key = inv["distributor_id"]
+        if key is None and inv["cashier_role"] == "distributor":
+            key = inv["cashier_id"]
+        if key is None:
+            raise HTTPException(409, f"{inv['invoice_number']} is not a distributor bill")
+        distributor_keys.add(key)
+        available = round(
+            float(invoice_payment_summary(db, invoice_id)["distributor_cash"] or 0), 2
+        )
+        if available <= 0.009:
+            raise HTTPException(
+                409, f"{inv['invoice_number']} has no cash with the distributor"
+            )
+        pending.append((inv, available))
+    if len(distributor_keys) > 1:
+        raise HTTPException(400, "Select bills from one distributor at a time")
+
+    note = (data.note or "").strip() or None
+    received = []
+    try:
+        for inv, amount in pending:
+            zone_row = dict(inv)
+            zone_row["zone_id"] = None
+            zone_row["zone_admin_id"] = None
+            attach_handover_zone(db, [zone_row])
+            if user["role"] == "super_admin":
+                received_by = zone_row["zone_admin_id"] or user["id"]
+            else:
+                received_by = user["id"]
+            db.execute(
+                """INSERT INTO distributor_cash_receipts
+                       (invoice_id, amount, received_by, note, recorded_by)
+                   VALUES (?,?,?,?,?)""",
+                (inv["id"], amount, received_by, note, user["id"]),
+            )
+            received.append(
+                {
+                    "invoice_id": inv["id"],
+                    "invoice_number": inv["invoice_number"],
+                    "amount": amount,
+                }
+            )
+        db.commit()
+    except sqlite3.Error:
+        db.rollback()
+        raise
+
+    total = round(sum(item["amount"] for item in received), 2)
+    log_audit(
+        db, user["id"], "DISTRIBUTOR_CASH_RECEIVED", "invoices", None,
+        f"{len(received)} bills, cash {total:.2f} received from the distributor",
+        user["username"],
+    )
+    return {
+        "ok": True,
+        "invoice_count": len(received),
+        "total": total,
+        "bills": received,
     }
 
 
