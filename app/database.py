@@ -7,7 +7,7 @@ from .services.profile import PROFILES, PROFILE_TABLES
 
 # Bump this whenever a migration rewrites existing data. A database that is
 # older than this version is backed up before the migration runs.
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 BACKUP_KEEP = 5
 
 SCHEMA = """
@@ -228,11 +228,20 @@ CREATE TABLE IF NOT EXISTS distributor_cash_receipts (
     received_at TEXT NOT NULL DEFAULT (datetime('now')),
     note TEXT,
     recorded_by INTEGER NOT NULL REFERENCES users(id),
+    receipt_number TEXT,
     profile TEXT NOT NULL DEFAULT 'marathon'
 );
 
 CREATE INDEX IF NOT EXISTS idx_distributor_cash_receipts_invoice
     ON distributor_cash_receipts(invoice_id);
+
+CREATE INDEX IF NOT EXISTS idx_distributor_cash_receipts_number
+    ON distributor_cash_receipts(receipt_number);
+
+CREATE TABLE IF NOT EXISTS distributor_cash_sequences (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id),
+    next_number INTEGER NOT NULL DEFAULT 0
+);
 
 CREATE TABLE IF NOT EXISTS cash_submission_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -595,6 +604,22 @@ def _migrate_distributor_cash_bills(conn):
         conn.execute("UPDATE invoices SET status = 'paid' WHERE id = ?", (invoice_id,))
 
 
+def _migrate_distributor_cash_receipt_numbers(conn):
+    """Give cash received from a distributor a traceable receipt number."""
+    columns = [
+        row[1]
+        for row in conn.execute("PRAGMA table_info(distributor_cash_receipts)")
+    ]
+    if "receipt_number" not in columns:
+        conn.execute(
+            "ALTER TABLE distributor_cash_receipts ADD COLUMN receipt_number TEXT"
+        )
+    conn.execute(
+        """CREATE INDEX IF NOT EXISTS idx_distributor_cash_receipts_number
+               ON distributor_cash_receipts(receipt_number)"""
+    )
+
+
 def _has_unique_column_index(conn, table: str, column: str) -> bool:
     for index in conn.execute(f"PRAGMA index_list({table})").fetchall():
         # PRAGMA index_list: seq, name, unique, origin, partial
@@ -889,6 +914,7 @@ def init_db():
     _migrate_distributor_online_bills(conn)
     _migrate_distributor_cash_bills(conn)
     _migrate_cash_submission_items(conn)
+    _migrate_distributor_cash_receipt_numbers(conn)
     _migrate_bank_deposit_items(conn)
     _migrate_bank_direct_amount(conn)
     _migrate_transfer_numbers(conn)

@@ -192,6 +192,18 @@ def next_invoice_number(db, user) -> str:
     return f"INV-{name or ('user' + str(user['id']))}-{seq:04d}"
 
 
+def next_distributor_cash_number(db, user) -> str:
+    """Simple per-user series such as DCR-leader-0001."""
+    seq = db.execute(
+        """INSERT INTO distributor_cash_sequences (user_id, next_number) VALUES (?, 1)
+           ON CONFLICT(user_id) DO UPDATE SET next_number = next_number + 1
+           RETURNING next_number""",
+        (user["id"],),
+    ).fetchone()["next_number"]
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", str(user["username"] or "")).strip("-._")
+    return f"DCR-{name or ('user' + str(user['id']))}-{seq:04d}"
+
+
 class InvoiceItemIn(BaseModel):
     barcode: str
     qty: int = 1
@@ -1184,6 +1196,7 @@ def receive_distributor_cash_bulk(
     note = (data.note or "").strip() or None
     received = []
     try:
+        receipt_number = next_distributor_cash_number(db, user)
         for inv, amount in pending:
             zone_row = dict(inv)
             zone_row["zone_id"] = None
@@ -1195,9 +1208,10 @@ def receive_distributor_cash_bulk(
                 received_by = user["id"]
             db.execute(
                 """INSERT INTO distributor_cash_receipts
-                       (invoice_id, amount, received_by, note, recorded_by)
-                   VALUES (?,?,?,?,?)""",
-                (inv["id"], amount, received_by, note, user["id"]),
+                       (invoice_id, amount, received_by, note, recorded_by,
+                        receipt_number)
+                   VALUES (?,?,?,?,?,?)""",
+                (inv["id"], amount, received_by, note, user["id"], receipt_number),
             )
             received.append(
                 {
@@ -1214,15 +1228,124 @@ def receive_distributor_cash_bulk(
     total = round(sum(item["amount"] for item in received), 2)
     log_audit(
         db, user["id"], "DISTRIBUTOR_CASH_RECEIVED", "invoices", None,
-        f"{len(received)} bills, cash {total:.2f} received from the distributor",
+        f"{receipt_number} {len(received)} bills, cash {total:.2f} received from the distributor",
         user["username"],
     )
     return {
         "ok": True,
+        "receipt_number": receipt_number,
         "invoice_count": len(received),
         "total": total,
         "bills": received,
     }
+
+
+@router.get("/distributor-cash/receipts")
+def list_distributor_cash_receipts(
+    db=Depends(get_db),
+    user=Depends(require_roles("super_admin", "zone_admin", "temple")),
+):
+    """Cash received from distributors, traced the same way as Payment In.
+
+    Receipts are grouped by their receipt number. Each bill shows how much of
+    the received cash has since been handed over to the temple and in which
+    Payment In receipt, so the whole trail is visible in one place.
+    """
+    ids = invoice_location_ids(db, user)
+    if not ids:
+        return []
+    placeholders = ",".join("?" * len(ids))
+    rows = db.execute(
+        f"""SELECT r.id, r.receipt_number, r.amount, r.received_at, r.note,
+                   ru.name AS received_by_name, cu.name AS recorded_by_name,
+                   i.id AS invoice_id, i.invoice_number, i.location_id,
+                   d.id AS distributor_id, d.name AS distributor_name
+              FROM distributor_cash_receipts r
+              JOIN invoices i ON i.id = r.invoice_id
+              LEFT JOIN users ru ON ru.id = r.received_by
+              LEFT JOIN users cu ON cu.id = r.recorded_by
+              LEFT JOIN users d ON d.id = COALESCE(i.distributor_id, i.cashier_id)
+             WHERE i.location_id IN ({placeholders})
+               AND i.profile = ?
+             ORDER BY r.id""",
+        list(ids) + [get_active_profile(db)],
+    ).fetchall()
+    if not rows:
+        return []
+
+    invoice_ids = sorted({row["invoice_id"] for row in rows})
+    marks = ",".join("?" * len(invoice_ids))
+    handover_rows = db.execute(
+        f"""SELECT c.invoice_id, c.amount, cs.receipt_number
+              FROM cash_submission_items c
+              JOIN cash_submissions cs ON cs.id = c.submission_id
+             WHERE c.invoice_id IN ({marks})
+             ORDER BY c.id""",
+        invoice_ids,
+    ).fetchall()
+    handed_over_total = {}
+    payment_in_receipts = {}
+    for item in handover_rows:
+        handed_over_total[item["invoice_id"]] = round(
+            handed_over_total.get(item["invoice_id"], 0) + float(item["amount"] or 0),
+            2,
+        )
+        numbers = payment_in_receipts.setdefault(item["invoice_id"], [])
+        if item["receipt_number"] not in numbers:
+            numbers.append(item["receipt_number"])
+
+    # A bill can be received in instalments. Handovers are matched to those
+    # receipts oldest first, so an older receipt is shown as covered before a
+    # newer one.
+    covered = {}
+    for invoice_id in invoice_ids:
+        left = handed_over_total.get(invoice_id, 0)
+        invoice_receipts = [row for row in rows if row["invoice_id"] == invoice_id]
+        for receipt in invoice_receipts:
+            if left <= 0.009:
+                break
+            take = min(left, round(float(receipt["amount"] or 0), 2))
+            covered[receipt["id"]] = round(take, 2)
+            left = round(left - take, 2)
+
+    groups = {}
+    for row in rows:
+        key = row["receipt_number"] or f"legacy-{row['id']}"
+        group = groups.get(key)
+        if group is None:
+            group = groups[key] = {
+                "receipt_number": row["receipt_number"],
+                "received_at": row["received_at"],
+                "received_by_name": row["received_by_name"],
+                "recorded_by_name": row["recorded_by_name"],
+                "note": row["note"],
+                "distributor_id": row["distributor_id"],
+                "distributor_name": row["distributor_name"],
+                "amount": 0.0,
+                "handed_over": 0.0,
+                "bills": [],
+            }
+        group["amount"] = round(group["amount"] + float(row["amount"] or 0), 2)
+        group["handed_over"] = round(
+            group["handed_over"] + covered.get(row["id"], 0.0), 2
+        )
+        group["bills"].append(
+            {
+                "invoice_id": row["invoice_id"],
+                "invoice_number": row["invoice_number"],
+                "amount": round(float(row["amount"] or 0), 2),
+                "handed_over": covered.get(row["id"], 0.0),
+                "payment_in_receipts": payment_in_receipts.get(row["invoice_id"], []),
+            }
+        )
+
+    result = []
+    for group in groups.values():
+        group["bill_count"] = len(group["bills"])
+        group["pending"] = max(0.0, round(group["amount"] - group["handed_over"], 2))
+        result.append(group)
+    result.sort(key=lambda g: (g["received_at"] or "", g["receipt_number"] or ""), reverse=True)
+    return result
 
 
 @router.post("/invoices/{invoice_id}/distributor-cash")
@@ -1267,16 +1390,18 @@ def receive_distributor_cash(
         received_by = user["id"]
 
     try:
+        receipt_number = next_distributor_cash_number(db, user)
         cur = db.execute(
             """INSERT INTO distributor_cash_receipts
-                   (invoice_id, amount, received_by, note, recorded_by)
-               VALUES (?,?,?,?,?)""",
+                   (invoice_id, amount, received_by, note, recorded_by, receipt_number)
+               VALUES (?,?,?,?,?,?)""",
             (
                 invoice_id,
                 amount,
                 received_by,
                 (data.note or "").strip() or None,
                 user["id"],
+                receipt_number,
             ),
         )
         receipt_id = cur.lastrowid
@@ -1287,12 +1412,13 @@ def receive_distributor_cash(
 
     log_audit(
         db, user["id"], "DISTRIBUTOR_CASH_RECEIVED", "invoices", invoice_id,
-        f"{inv['invoice_number']} cash {amount:.2f} received from the distributor",
+        f"{receipt_number} {inv['invoice_number']} cash {amount:.2f} received from the distributor",
         user["username"],
     )
     return {
         "ok": True,
         "receipt_id": receipt_id,
+        "receipt_number": receipt_number,
         "invoice_id": invoice_id,
         "invoice_number": inv["invoice_number"],
         "amount": amount,

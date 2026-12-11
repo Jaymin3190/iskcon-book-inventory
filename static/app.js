@@ -1,4 +1,4 @@
-const state = { token: localStorage.getItem('tk') || '', user: null, activeTab: 'dashboard', profile: 'marathon', profileLabel: 'Marathon', profileOptions: [], books: [], scCountId: null, cart: [], distributorSales: [], distributorSummary: [], locations: [], posDistributors: [], zones: [], zoneDistributors: [], auditRows: [], stockRows: [], damagedRows: [], payZoneAdmins: [], payPendingRows: [], payPendingPicked: new Set(), invoicePdf: null, dailyZoneDays: 14, salesSummary: null, reportZoneId: null, reportPreset: 'this_month', reportFrom: '', reportTo: '', bankOverview: null };
+const state = { token: localStorage.getItem('tk') || '', user: null, activeTab: 'dashboard', profile: 'marathon', profileLabel: 'Marathon', profileOptions: [], books: [], scCountId: null, cart: [], distributorSales: [], distributorSummary: [], distributorCashReceipts: [], locations: [], posDistributors: [], zones: [], zoneDistributors: [], auditRows: [], stockRows: [], damagedRows: [], payZoneAdmins: [], payPendingRows: [], payPendingPicked: new Set(), invoicePdf: null, dailyZoneDays: 14, salesSummary: null, reportZoneId: null, reportPreset: 'this_month', reportFrom: '', reportTo: '', bankOverview: null };
 
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
@@ -3353,7 +3353,7 @@ async function invoiceReceiveDistributorCashSave(invoiceId) {
       method: 'POST',
       body: { amount, note },
     });
-    toast(`Received &#8377;${money(res.amount)} from the distributor`, 'success');
+    toast(`Received &#8377;${money(res.amount)} from the distributor &middot; ${esc(res.receipt_number)}`, 'success');
     closeModal();
     invoiceDetail(invoiceId);
   } catch (e) {
@@ -3964,7 +3964,7 @@ async function invoiceBulkReceiveCashSave() {
       invoice_ids: selected.map(inv => inv.id),
       note: document.getElementById('bulkCashNote')?.value.trim() || '',
     }});
-    toast(`Received \u20b9${money(res.total)} across ${res.invoice_count} bill${res.invoice_count === 1 ? '' : 's'}`, 'success');
+    toast(`Received \u20b9${money(res.total)} across ${res.invoice_count} bill${res.invoice_count === 1 ? '' : 's'} &middot; ${esc(res.receipt_number)}`, 'success');
     invoiceBulkCashState = null;
     invoiceList();
   } catch (e) {
@@ -4336,10 +4336,12 @@ async function invoiceDelete(invoiceId, view, ...args) {
 async function payments() {
   const templeSide = hasAnyRole('temple', 'super_admin');
   const summarySide = templeSide || hasAnyRole('zone_admin');
-  const [rows, pendingZones] = await Promise.all([
+  const [rows, pendingZones, distributorReceipts] = await Promise.all([
     api('/api/payments'),
     summarySide ? api('/api/payments/pending-summary') : Promise.resolve([]),
+    summarySide ? api('/api/pos/distributor-cash/receipts') : Promise.resolve([]),
   ]);
+  state.distributorCashReceipts = distributorReceipts;
   const canRecord = hasAnyRole('super_admin', 'temple', 'zone_admin');
   const selfOnly = !templeSide;
   const total = rows.reduce((a, r) => a + Number(r.amount || 0), 0);
@@ -4348,6 +4350,9 @@ async function payments() {
   const cashCollectedTotal = pendingZones.reduce((a, z) => a + Number(z.cash_collected || 0), 0);
   const handedOverTotal = pendingZones.reduce((a, z) => a + Number(z.cash_remitted || 0), 0);
   const collectedTotal = pendingZones.reduce((a, z) => a + Number(z.total_collected || 0), 0);
+  const receivedFromDistributors = distributorReceipts.reduce((a, r) => a + Number(r.amount || 0), 0);
+  const distributorHandedOver = distributorReceipts.reduce((a, r) => a + Number(r.handed_over || 0), 0);
+  const distributorPending = distributorReceipts.reduce((a, r) => a + Number(r.pending || 0), 0);
   const money = value => '&#8377;' + Number(value || 0).toFixed(2);
   const tallyAction = z => {
     if (!(Number(z.amount) > 0)) return '';
@@ -4356,6 +4361,36 @@ async function payments() {
       ? `<button class="primary" onclick="paymentForm(${z.zone_admins[0].id})">Collect</button>`
       : '';
   };
+  const distributorReceiptsHtml = !summarySide ? '' : `<div class="card">
+      <div class="report-card-head">
+        <div>
+          <h2>Cash received from distributors</h2>
+          <p class="hint">Every Receive cash is kept under a DCR receipt number. A receipt shows how much of that cash has since been handed over in Payment In, and which bills are still with the zone. Click a receipt to see its bills.</p>
+        </div>
+      </div>
+      <div class="stats">
+        <div class="stat"><div class="num">${distributorReceipts.length}</div><div class="lbl">Receipts</div></div>
+        <div class="stat"><div class="num">${money(receivedFromDistributors)}</div><div class="lbl">Cash received</div></div>
+        <div class="stat"><div class="num">${money(distributorHandedOver)}</div><div class="lbl">Handed over</div></div>
+        <div class="stat"><div class="num">${money(distributorPending)}</div><div class="lbl">Still with the zone</div></div>
+      </div>
+      <div class="table-scroll"><table>
+        <tr><th>Receipt</th><th>Date</th><th>Distributor</th><th>Bills</th><th>Cash received</th><th>In Payment In</th><th>Still with zone</th><th>Received by</th><th>Recorded by</th><th></th></tr>
+        ${distributorReceipts.map((r, index) => `<tr>
+          <td>${r.receipt_number ? esc(r.receipt_number) : '<span class="hint">Before numbering</span>'}</td>
+          <td>${esc(formatAuditTime(r.received_at))}</td>
+          <td>${esc(r.distributor_name || '—')}</td>
+          <td>${r.bill_count}</td>
+          <td>${money(r.amount)}</td>
+          <td>${money(r.handed_over)}</td>
+          <td>${Number(r.pending) > 0 ? `<strong>${money(r.pending)}</strong>` : money(0)}</td>
+          <td>${esc(r.received_by_name || '—')}</td>
+          <td>${esc(r.recorded_by_name || '—')}</td>
+          <td><button class="action" onclick="distributorCashReceiptDetail(${index})">View</button></td>
+        </tr>`).join('') || '<tr><td colspan="10" class="hint">No distributor cash received yet.</td></tr>'}
+        ${distributorReceipts.length ? `<tr class="report-total-row"><td class="hint">Total</td><td></td><td></td><td></td><td>${money(receivedFromDistributors)}</td><td>${money(distributorHandedOver)}</td><td><strong>${money(distributorPending)}</strong></td><td></td><td></td><td></td></tr>` : ''}
+      </table></div>
+    </div>`;
   document.getElementById('content').innerHTML = `
     <div class="stats">
       <div class="stat"><div class="num">${rows.length}</div><div class="lbl">Cash handovers</div></div>
@@ -4364,8 +4399,7 @@ async function payments() {
       <div class="stat"><div class="num">${money(onlineTotal)}</div><div class="lbl">Online received</div></div>` : ''}
     </div>
     ${summarySide ? `<div class="card">
-      <h2>${templeSide ? 'Collect from zones' : 'Your zone cash tally'}</h2>
-      <p class="hint">Tally ${templeSide ? 'each zone' : 'your zone'}: cash collected = handed over + pending cash. Online received is UPI, card and Razorpay money that reached the temple account directly.${templeSide ? ' The Godown row is cash the temple took at billing on a zone bill, so it is already with the temple and nothing is pending.' : ''} ${templeSide ? 'Pending cash is what the temple still has to collect from the zone leader.' : 'Pending cash is what you still have to hand over to the temple.'}</p>
+      <h2>${templeSide ? 'Collect from zones' : 'Your zone cash tally'}</h2>      <p class="hint">Tally ${templeSide ? 'each zone' : 'your zone'}: cash collected = handed over + pending cash. Online received is UPI, card and Razorpay money that reached the temple account directly.${templeSide ? ' The Godown row is cash the temple took at billing on a zone bill, so it is already with the temple and nothing is pending.' : ''} ${templeSide ? 'Pending cash is what the temple still has to collect from the zone leader.' : 'Pending cash is what you still have to hand over to the temple.'}</p>
       ${pendingZones.length ? `<div class="table-scroll"><table class="tally-table">
         <tr><th>Zone</th><th>Cash collected</th><th>Handed over</th><th>Pending cash</th><th>Online received</th><th>Total collected</th><th></th></tr>
         ${pendingZones.map(z => `<tr>
@@ -4384,6 +4418,7 @@ async function payments() {
         <tr class="report-total-row"><td class="hint">Total</td><td>${money(cashCollectedTotal)}</td><td>${money(handedOverTotal)}</td><td><strong>${money(pendingTotal)}</strong></td><td>${money(onlineTotal)}</td><td>${money(collectedTotal)}</td><td></td></tr>
       </table></div>` : '<p class="hint">No zone collections recorded yet.</p>'}
     </div>` : ''}
+    ${distributorReceiptsHtml}
     <div class="card">
       <h2>Payment in</h2>
       <p class="hint">${selfOnly
@@ -4406,6 +4441,34 @@ async function payments() {
         </tr>`).join('') || '<tr><td colspan="8" class="hint">No cash handovers yet.</td></tr>'}
       </table></div>
     </div>`;
+}
+
+function distributorCashReceiptDetail(index) {
+  const receipt = (state.distributorCashReceipts || [])[index];
+  if (!receipt) return;
+  const money = value => '&#8377;' + Number(value || 0).toFixed(2);
+  const billRows = receipt.bills.map(bill => `<tr>
+      <td>${esc(bill.invoice_number)}</td>
+      <td>${money(bill.amount)}</td>
+      <td>${money(bill.handed_over)}</td>
+      <td>${bill.payment_in_receipts.length ? esc(bill.payment_in_receipts.join(', ')) : '<span class="hint">Not in Payment In yet</span>'}</td>
+      <td><button class="action" onclick="invoiceDetail(${bill.invoice_id})">Open bill</button></td>
+    </tr>`).join('');
+  openModal(`<h3>${receipt.receipt_number ? esc(receipt.receipt_number) : 'Cash received before receipt numbers'}</h3>
+    <p class="hint">${esc(formatAuditTime(receipt.received_at))} &middot; received by ${esc(receipt.received_by_name || '—')} &middot; recorded by ${esc(receipt.recorded_by_name || '—')}${receipt.note ? ' &middot; ' + esc(receipt.note) : ''}</p>
+    <div class="mini-stats">
+      <div class="mini-stat"><div class="num">${money(receipt.amount)}</div><div class="lbl">Cash received</div></div>
+      <div class="mini-stat"><div class="num">${money(receipt.handed_over)}</div><div class="lbl">In Payment In</div></div>
+      <div class="mini-stat"><div class="num">${money(receipt.pending)}</div><div class="lbl">Still with zone</div></div>
+    </div>
+    <div class="table-scroll"><table>
+      <tr><th>Bill</th><th>Cash received</th><th>Handed over</th><th>Payment In receipt</th><th></th></tr>
+      ${billRows || '<tr><td colspan="5" class="hint">No bills on this receipt.</td></tr>'}
+    </table></div>
+    ${Number(receipt.pending) > 0
+      ? `<p class="hint">${money(receipt.pending)} of this cash is still with the zone. Hand it over with <strong>Hand over cash</strong> on the bill, or with a new payment in.</p>`
+      : '<p class="hint">All of this cash has been handed over to the temple.</p>'}
+    <div class="toolbar"><button class="action" onclick="closeModal()">Close</button></div>`);
 }
 
 async function bankDeposits() {

@@ -730,6 +730,83 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
         self.assertEqual(mixed.exception.status_code, 400)
         self.assertIn("one distributor", mixed.exception.detail)
 
+    def test_each_receive_cash_gets_its_own_receipt_number(self):
+        first = self.bill(self.zone_leader, distributor_id=2, amount_received=100)
+        second = self.bill(self.zone_leader, distributor_id=2, amount_received=100)
+        one = pos.receive_distributor_cash(
+            first["invoice_id"],
+            pos.DistributorCashIn(amount=100),
+            db=self.db,
+            user=self.zone_leader,
+        )
+        two = pos.receive_distributor_cash(
+            second["invoice_id"],
+            pos.DistributorCashIn(amount=100),
+            db=self.db,
+            user=self.zone_leader,
+        )
+        self.assertEqual(one["receipt_number"], "DCR-leader-a-0001")
+        self.assertEqual(two["receipt_number"], "DCR-leader-a-0002")
+        invoice = pos.get_invoice(
+            first["invoice_id"], db=self.db, user=self.super_admin
+        )
+        self.assertEqual(
+            invoice["distributor_receipts"][0]["receipt_number"],
+            "DCR-leader-a-0001",
+        )
+
+    def test_receive_cash_receipts_can_be_traced_like_payment_in(self):
+        from app.routers import payments
+
+        distributor = self.db.execute(
+            "SELECT * FROM users WHERE id = 3"
+        ).fetchone()
+        first = self.bill(distributor)
+        second = self.bill(distributor)
+        result = pos.receive_distributor_cash_bulk(
+            pos.DistributorCashBulkIn(
+                invoice_ids=[first["invoice_id"], second["invoice_id"]],
+                note="Evening collection",
+            ),
+            db=self.db,
+            user=self.zone_leader,
+        )
+        number = result["receipt_number"]
+        self.assertEqual(number, "DCR-leader-a-0001")
+
+        receipts = pos.list_distributor_cash_receipts(
+            db=self.db, user=self.super_admin
+        )
+        group = next(row for row in receipts if row["receipt_number"] == number)
+        self.assertEqual(group["bill_count"], 2)
+        self.assertEqual(group["amount"], 200)
+        self.assertEqual(group["handed_over"], 0)
+        self.assertEqual(group["pending"], 200)
+        self.assertEqual(group["distributor_name"], "Distributor A")
+        self.assertEqual(group["note"], "Evening collection")
+
+        # Hand over only the first bill, then follow the same receipt again.
+        payments.create_payment(
+            payments.PaymentIn(
+                user_id=2, receipt_numbers=[first["invoice_number"]]
+            ),
+            db=self.db,
+            user=self.super_admin,
+        )
+        receipts = pos.list_distributor_cash_receipts(
+            db=self.db, user=self.super_admin
+        )
+        group = next(row for row in receipts if row["receipt_number"] == number)
+        self.assertEqual(group["handed_over"], 100)
+        self.assertEqual(group["pending"], 100)
+        bills = {bill["invoice_number"]: bill for bill in group["bills"]}
+        handed_over_bill = bills[first["invoice_number"]]
+        pending_bill = bills[second["invoice_number"]]
+        self.assertEqual(handed_over_bill["handed_over"], 100)
+        self.assertEqual(len(handed_over_bill["payment_in_receipts"]), 1)
+        self.assertEqual(pending_bill["handed_over"], 0)
+        self.assertEqual(pending_bill["payment_in_receipts"], [])
+
 
 class BulkAssignRouteTests(unittest.TestCase):
     """The bulk assignment is reachable over HTTP and super-admin only."""
