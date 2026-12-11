@@ -3420,6 +3420,7 @@ async function invoiceDetail(invoiceId) {
     </tr>`).join('') || '<tr><td colspan="5" class="hint">No payments recorded yet.</td></tr>';
   const receivedTotal = distributorReceipts.reduce((sum, r) => sum + Number(r.amount || 0), 0);
   const distributorReceiptRows = distributorReceipts.map(r => `<tr>
+      <td>${esc(r.receipt_number || '—')}</td>
       <td>${esc(formatAuditTime(r.received_at))}</td>
       <td>${esc(r.received_by_name || '—')}</td>
       <td>${esc(r.recorded_by_name || '—')}</td>
@@ -3474,8 +3475,8 @@ async function invoiceDetail(invoiceId) {
     </table></div>
     <h4>Cash received from the distributor</h4>
     <div class="table-scroll"><table>
-      <tr><th>When</th><th>Received by</th><th>Recorded by</th><th>Note</th><th>Amount</th></tr>
-      ${distributorReceiptRows || '<tr><td colspan="5" class="hint">The zone has not received this cash yet.</td></tr>'}
+      <tr><th>Receipt</th><th>When</th><th>Received by</th><th>Recorded by</th><th>Note</th><th>Amount</th></tr>
+      ${distributorReceiptRows || '<tr><td colspan="6" class="hint">The zone has not received this cash yet.</td></tr>'}
     </table></div>
     <h4>Payment In receipts</h4>
     <div class="table-scroll"><table>
