@@ -271,7 +271,6 @@ tr:hover td { background: #fbf7ec; }
 .table-scroll.has-top-scroll::-webkit-scrollbar { display: none; }
 
 /* Reports */
-.report-controls { position: sticky; top: 72px; z-index: 20; }
 .report-controls-head,
 .report-card-head {
   display: flex; align-items: flex-start; justify-content: space-between;
@@ -304,10 +303,6 @@ tr:hover td { background: #fbf7ec; }
 .sortable-table th.sortable-th[data-sort-dir="asc"]::after { content: " \2191"; opacity: 1; }
 .sortable-table th.sortable-th[data-sort-dir="desc"]::after { content: " \2193"; opacity: 1; }
 .report-total-row th, .report-total-row td { background: #f7f1e1; font-weight: 700; }
-
-@media (max-width: 600px) {
-  .report-controls { top: 62px; }
-}
 
 @media print {
   @page { margin: 12mm; }
