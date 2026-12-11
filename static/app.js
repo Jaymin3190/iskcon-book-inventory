@@ -3370,7 +3370,7 @@ async function invoiceList() {
   const canDeleteAny = hasAnyRole('super_admin', 'zone_admin');
   openModal(`<h3>Invoice history</h3>
     ${hasAnyRole('super_admin', 'zone_admin') ? `<div class="toolbar" style="margin-top:0;margin-bottom:10px">
-      <button class="primary" onclick="invoiceBulkCollect()">Collect from distributor / leader</button>
+      <button class="primary" onclick="invoiceBulkCollect()">Collect credit bills</button>
     </div>` : ''}
     <p class="hint">Super admins see every bill. Zone admins see bills for their own zone only. Distributors see bills credited to them. &ldquo;Due to zone&rdquo; means the distributor still holds the cash &mdash; use Receive cash to record handing it to the zone leader. &ldquo;Pending to temple&rdquo; means the zone team holds the cash and has to deposit it &mdash; use Hand over cash (or Payments &rarr; Payment In). Once the temple has the money the bill is Settled. Credit bills are settled with Collect credit.</p>
     <div id="invoiceHistoryTable" class="table-scroll"><table class="sortable-table">
@@ -3625,7 +3625,7 @@ async function invoiceBulkCollect() {
   catch (e) { toast(e.message, 'error'); return; }
   const invoices = rows.filter(inv => canReceiveInvoicePayment(inv) && invoiceBulkKey(inv) != null);
   if (!invoices.length) {
-    toast('No distributor or zone leader bills are waiting for collection', 'info');
+    toast('No credit bills are waiting for collection', 'info');
     return;
   }
   const distributors = new Map();
@@ -3669,8 +3669,8 @@ function renderInvoiceBulkCollect() {
       <td>&#8377;${Number(inv.total).toFixed(2)}</td>
       <td><strong>&#8377;${Number(inv.balance_due || 0).toFixed(2)}</strong></td>
     </tr>`).join('') || '<tr><td colspan="6" class="hint">No pending bills for this distributor.</td></tr>';
-  openModal(`<h3>Collect from distributor / zone leader</h3>
-    <p class="hint">Tick every bill the distributor or zone leader handed over. If the amount is less than the total, it is applied to the oldest bills first.</p>
+  openModal(`<h3>Collect credit from distributor / leader</h3>
+    <p class="hint">Tick every credit bill the distributor or zone leader handed over. If the amount is less than the total, it is applied to the oldest bills first.</p>
     <div class="form-row"><label>Distributor / zone leader</label>
       <select id="bulkDistributor" onchange="invoiceBulkSelectDistributor(this.value)">${options}</select>
     </div>
