@@ -1938,7 +1938,7 @@ async function pos() {
             <option value="razorpay">Razorpay</option>
           </select>
         </div>
-        <div class="form-row" id="payCollectedRow" hidden><label>Cash received now (&#8377;)</label><input id="payAmountReceived" type="number" min="0" step="0.01" placeholder="Leave blank if the distributor still holds it" oninput="renderCart()"></div>
+        <div class="form-row" id="payCollectedRow" hidden><label>Cash received at temple now (&#8377;)</label><input id="payAmountReceived" type="number" min="0" step="0.01" placeholder="Leave blank if the distributor still holds it" oninput="renderCart()"></div>
         <div class="form-row"><label>Payment ref (optional)</label><input id="payRef"></div>
         <div class="form-row"><label>Discount (&#8377;)</label><input id="discount" type="number" min="0" value="" oninput="renderCart()"></div>
       </div>
@@ -1969,24 +1969,25 @@ function billingIsDistributorBill() {
   return Boolean(select && select.value);
 }
 
-// Only the zone team collects from a distributor. A distributor billing a
-// customer always receives the full amount and owes the zone, so there is no
-// amount to enter on their own bill.
+// A distributor bill always starts with the distributor holding the customer's
+// cash, even when a zone leader rang it, so only the temple counter records how
+// much it took at billing. The zone receives the distributor's cash later with
+// Receive cash and hands it over in Payment In.
 function billingCanCollectPayer() {
-  return hasAnyRole('super_admin', 'zone_admin') && billingIsDistributorBill();
+  return hasRole('super_admin') && billingIsDistributorBill();
 }
 
-// Only cash collected by the distributor is due to the zone. Online payments
-// reach the temple directly, so there is nothing to collect from the
-// distributor for a UPI or Razorpay bill.
+// Only cash taken by the temple is recorded at billing. Online payments reach
+// the temple directly, and zone-collected cash stays Due to zone until it is
+// received.
 function billingCollectsCash() {
   const mode = document.getElementById('payMode')?.value || 'cash';
   return billingCanCollectPayer() && mode === 'cash';
 }
 
 // A distributor bill is paid by the customer when it is rung. This field only
-// records how much of that cash the zone or temple took at billing; the rest
-// stays with the distributor and is received later with Receive cash.
+// records how much of that cash the temple took at billing; the rest stays with
+// the distributor and is received later with Receive cash.
 function syncBillingPayer() {
   const distributorBill = billingIsDistributorBill();
   const collectPayer = billingCollectsCash();
@@ -2226,19 +2227,19 @@ function renderCart() {
     } else if (mode === 'upi' || mode === 'card') {
       hint.textContent = 'The customer paid online, so the temple has the money and this bill is settled at billing. Nothing is due to the zone.';
     } else if (!billingCanCollectPayer()) {
-      hint.textContent = 'The distributor collected the full amount from the customer; this bill is due to the zone.';
+      hint.textContent = 'The distributor collected the full amount from the customer; this bill is due to the zone until Receive cash.';
     } else if (!billingCollectsCash()) {
       hint.textContent = 'A credit sale has no cash to collect yet; this bill is due to the zone.';
     } else {
       const raw = document.getElementById('payAmountReceived')?.value;
       if (raw === '' || raw === undefined || raw === null) {
-        hint.textContent = 'Nothing collected from the distributor yet; the full amount stays due to the zone.';
+        hint.textContent = 'Nothing collected at the temple yet; the full amount stays due to the zone.';
       } else {
         const received = Math.max(0, Number(raw) || 0);
         const due = Math.max(0, Math.round((total - received) * 100) / 100);
         hint.textContent = due > 0
-          ? `Collecting ₹${received.toFixed(2)} from the distributor; ₹${due.toFixed(2)} stays due to the zone.`
-          : 'The distributor has settled this bill in full.';
+          ? `Collected ₹${received.toFixed(2)} at the temple; ₹${due.toFixed(2)} stays due to the zone.`
+          : 'The temple has collected this bill in full; nothing is due to the zone.';
       }
     }
   }

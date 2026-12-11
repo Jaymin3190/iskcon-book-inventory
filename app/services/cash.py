@@ -38,9 +38,16 @@ def distributor_collected_subquery(
 ) -> str:
     """Cash on a bill that the distributor collected from the customer.
 
-    A bill credited to a distributor counts as the distributor's cash even when
-    the zone leader rang it themselves while acting as that distributor. Cash a
-    distributor-role user received on any bill is theirs too.
+    Every cash bill credited to a distributor starts as the distributor's cash,
+    even when a zone leader rang it and took the money at billing. The
+    distributor only owes it to the zone once the leader records receiving it
+    (see :func:`distributor_cash_receipts_subquery`). Cash taken by the temple
+    or a super admin stays temple cash (see :func:`temple_cash_subquery`).
+
+    Older cash bills recorded the zone leader as the receiver. They still count
+    as the distributor's cash until it is received. A credit bill is different:
+    money the zone collects from the distributor later already belongs to the
+    zone.
     """
     return (
         f"COALESCE((SELECT SUM({payment}.amount) "
@@ -51,19 +58,20 @@ def distributor_collected_subquery(
         f"AND {payment}.method = 'cash' "
         f"AND ({receiver}.role = 'distributor' "
         f"OR ({invoice}.distributor_id IS NOT NULL "
-        f"AND {receiver}.id = {invoice}.distributor_id))),0)"
+        f"AND {invoice}.payment_mode = 'cash' "
+        f"AND {receiver}.role = 'zone_admin'))),0)"
     )
 
 
 def leader_collected_subquery(
     invoice: str = "i", payment: str = "p", receiver: str = "rp"
 ) -> str:
-    """Cash on a bill the zone leader collected themselves.
+    """Cash on a bill the zone leader collected for a walk-in sale.
 
-    A zone leader who rang the bill as its named distributor is not counted
-    here: that money starts with the distributor (see
-    :func:`distributor_collected_subquery`) and only joins the zone once the
-    leader records receiving it.
+    Cash on a cash bill credited to a distributor is never the zone's until the
+    leader records receiving it from the distributor, so it is excluded here
+    even when the leader rang the bill and took the money at billing. Money the
+    zone collects from a credit bill is already its own, so that still counts.
     """
     return (
         f"COALESCE((SELECT SUM({payment}.amount) "
@@ -74,7 +82,7 @@ def leader_collected_subquery(
         f"AND {payment}.method = 'cash' "
         f"AND {receiver}.role = 'zone_admin' "
         f"AND NOT ({invoice}.distributor_id IS NOT NULL "
-        f"AND {receiver}.id = {invoice}.distributor_id)),0)"
+        f"AND {invoice}.payment_mode = 'cash')),0)"
     )
 
 

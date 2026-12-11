@@ -305,6 +305,69 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
         self.assertEqual(remaining["count"], 0)
         self.assertIn("already been handed over", " ".join(remaining["errors"]))
 
+    def test_zone_collected_cash_on_a_distributor_bill_starts_due_to_zone(self):
+        from app.routers import payments
+
+        distributor = self.db.execute(
+            "SELECT * FROM users WHERE id = 3"
+        ).fetchone()
+        # The zone leader rang the bill for another distributor and took the
+        # customer's cash at billing. The customer's money still starts with the
+        # distributor, not with the zone.
+        billed = self.bill(
+            self.zone_leader,
+            distributor_id=distributor["id"],
+            amount_received=100,
+        )
+        number = billed["invoice_number"]
+
+        invoice = pos.get_invoice(billed["invoice_id"], db=self.db, user=self.super_admin)
+        self.assertEqual(invoice["status"], "paid")
+        self.assertEqual(invoice["distributor_cash"], 100)
+        self.assertEqual(invoice["cash_remittable"], 0)
+
+        # Payment In cannot skip the distributor's cash.
+        preview = payments.preview_payment(
+            payments.PaymentPreviewIn(user_id=2, receipt_numbers=[number]),
+            db=self.db,
+            user=self.super_admin,
+        )
+        self.assertEqual(preview["count"], 0)
+        self.assertIn("still with the distributor", " ".join(preview["errors"]))
+
+        received = pos.receive_distributor_cash(
+            billed["invoice_id"],
+            pos.DistributorCashIn(amount=100),
+            db=self.db,
+            user=self.zone_leader,
+        )
+        self.assertEqual(received["distributor_cash"], 0)
+        self.assertEqual(received["cash_remittable"], 100)
+
+        preview = payments.preview_payment(
+            payments.PaymentPreviewIn(user_id=2, receipt_numbers=[number]),
+            db=self.db,
+            user=self.super_admin,
+        )
+        self.assertEqual(preview["count"], 1)
+        self.assertEqual(preview["total"], 100)
+
+    def test_credit_collected_by_the_zone_is_pending_to_temple(self):
+        # A credit bill is settled by the distributor handing the money to the
+        # zone, so that cash is already with the zone.
+        credit = self.bill(self.zone_leader, distributor_id=3, payment_mode="ledger")
+        pos.receive_invoice_payment(
+            credit["invoice_id"],
+            pos.InvoicePaymentIn(amount=100, method="cash"),
+            db=self.db,
+            user=self.zone_leader,
+        )
+
+        invoice = pos.get_invoice(credit["invoice_id"], db=self.db, user=self.super_admin)
+        self.assertEqual(invoice["status"], "paid")
+        self.assertEqual(invoice["distributor_cash"], 0)
+        self.assertEqual(invoice["cash_remittable"], 100)
+
     def test_cash_bill_without_an_amount_is_paid_and_due_to_zone(self):
         distributor = self.db.execute("SELECT * FROM users WHERE id = 3").fetchone()
         billed = self.bill(distributor)
@@ -318,6 +381,36 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
             self.assertEqual(result["balance_due"], 0)
             self.assertEqual(result["distributor_cash"], 100)
             self.assertEqual(result["cash_remittable"], 0)
+
+    def test_existing_zone_collected_cash_moves_back_to_due_to_zone(self):
+        # Older bills recorded the zone leader as the receiver of a distributor
+        # bill's cash. It is still the distributor's money until Receive cash.
+        self.db.execute(
+            """INSERT INTO invoices
+                   (invoice_number, location_id, payment_mode, subtotal, discount,
+                    total, status, cashier_id, distributor_id)
+               VALUES ('OLD-ZONE', 2, 'cash', 100, 0, 100, 'paid', 2, 3)"""
+        )
+        invoice_id = self.db.execute(
+            "SELECT id FROM invoices WHERE invoice_number = 'OLD-ZONE'"
+        ).fetchone()["id"]
+        self.db.execute(
+            """INSERT INTO invoice_payments
+                   (invoice_id, amount, method, received_by)
+               VALUES (?, 100, 'cash', 2)""",
+            (invoice_id,),
+        )
+        self.db.commit()
+
+        invoice = pos.get_invoice(invoice_id, db=self.db, user=self.super_admin)
+        self.assertEqual(invoice["distributor_cash"], 100)
+        self.assertEqual(invoice["cash_remittable"], 0)
+
+        distributors = {
+            row["id"]: row for row in distributors_report(db=self.db, user=self.super_admin)
+        }
+        self.assertEqual(distributors[3]["due_to_zone"], 100)
+        self.assertEqual(distributors[3]["pending_to_temple"], 0)
 
     def test_migration_records_old_cash_bills_as_cash_with_the_distributor(self):
         self.db.execute(

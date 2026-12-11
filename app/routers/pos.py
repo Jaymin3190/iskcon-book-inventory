@@ -14,6 +14,7 @@ from ..auth import require_roles
 from ..database import get_db
 from ..services.audit import log_audit
 from ..services.cash import (
+    TEMPLE_CASH_ROLES,
     distributor_cash_subquery,
     zone_cash_remittable_subquery,
     zone_cash_subquery,
@@ -435,14 +436,24 @@ def create_invoice(data: InvoiceIn, db=Depends(get_db), user=Depends(require_rol
                      "Down payment at billing" if amount_paid < total else None)
                 )
         else:
+            # Cash on a distributor bill starts with the distributor, even when
+            # a zone leader rang it and took the money at billing. The zone only
+            # becomes responsible after Receive cash, and then hands it over in
+            # Payment In. Cash the temple counter took itself is already with
+            # the temple.
             received = 0.0
             if data.amount_received is not None:
                 received = collected_amount(data.amount_received, total)
-            held_by_distributor = round(total - received, 2)
             amount_paid = total
             status = invoice_status_for(total, amount_paid)
-            if received > 0:
-                payment_allocations.append((received, user["id"], "Cash received at billing"))
+            if user["role"] in TEMPLE_CASH_ROLES:
+                if received > 0:
+                    payment_allocations.append(
+                        (received, user["id"], "Cash received at billing")
+                    )
+                held_by_distributor = round(total - received, 2)
+            else:
+                held_by_distributor = total
             if held_by_distributor > 0:
                 payment_allocations.append(
                     (held_by_distributor, distributor_id, "Cash held by the distributor")
