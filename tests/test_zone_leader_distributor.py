@@ -433,6 +433,70 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
         self.assertEqual(after["distributor_cash"], 100)
         self.assertEqual(after["cash_remittable"], 0)
 
+    def test_bulk_assignment_credits_all_of_a_billers_bills(self):
+        from fastapi import HTTPException
+
+        self.db.execute(
+            """INSERT INTO users (id, username, password_hash, name, role, zone_id)
+               VALUES (6, 'murali', 'not-used', 'Murali', 'zone_admin', 2)"""
+        )
+        self.db.commit()
+        biller = self.db.execute("SELECT * FROM users WHERE id = 6").fetchone()
+
+        first = self.bill(biller)
+        second = self.bill(biller)
+        already = self.bill(biller, distributor_id=3)
+        before = self.db.execute("SELECT COUNT(*) FROM invoices").fetchone()[0]
+
+        # Another zone's leader cannot be credited on this zone's bills.
+        with self.assertRaises(HTTPException) as raised:
+            pos.assign_invoices_to_distributor_bulk(
+                pos.InvoiceBulkDistributorIn(cashier_id=6, distributor_id=4),
+                db=self.db,
+                user=self.super_admin,
+            )
+        self.assertEqual(raised.exception.status_code, 400)
+        self.assertIn("billing zone", raised.exception.detail)
+
+        result = pos.assign_invoices_to_distributor_bulk(
+            pos.InvoiceBulkDistributorIn(cashier_id=6, distributor_id=6),
+            db=self.db,
+            user=self.super_admin,
+        )
+        self.assertEqual(result["invoice_count"], 2)
+        self.assertEqual(result["distributor_id"], 6)
+        # Assigning attribution must never create a bill.
+        self.assertEqual(
+            self.db.execute("SELECT COUNT(*) FROM invoices").fetchone()[0], before
+        )
+
+        for billed in (first, second):
+            invoice = pos.get_invoice(
+                billed["invoice_id"], db=self.db, user=self.super_admin
+            )
+            self.assertEqual(invoice["distributor_id"], 6)
+            self.assertEqual(invoice["distributor_cash"], 100)
+            self.assertEqual(invoice["cash_remittable"], 0)
+        untouched = pos.get_invoice(
+            already["invoice_id"], db=self.db, user=self.super_admin
+        )
+        self.assertEqual(untouched["distributor_id"], 3)
+
+        # With replace_existing the bill already credited to Distributor A is
+        # moved too.
+        result = pos.assign_invoices_to_distributor_bulk(
+            pos.InvoiceBulkDistributorIn(
+                cashier_id=6, distributor_id=6, replace_existing=True
+            ),
+            db=self.db,
+            user=self.super_admin,
+        )
+        self.assertEqual(result["invoice_count"], 3)
+        moved = pos.get_invoice(
+            already["invoice_id"], db=self.db, user=self.super_admin
+        )
+        self.assertEqual(moved["distributor_id"], 6)
+
     def test_migration_records_old_cash_bills_as_cash_with_the_distributor(self):
         self.db.execute(
             """INSERT INTO invoices

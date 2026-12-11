@@ -258,6 +258,12 @@ class InvoiceDistributorIn(BaseModel):
     distributor_id: Optional[int] = None
 
 
+class InvoiceBulkDistributorIn(BaseModel):
+    cashier_id: int
+    distributor_id: int
+    replace_existing: bool = False
+
+
 @router.get("/invoices")
 def list_invoices(db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin", "distributor", "temple"))):
     ids = invoice_location_ids(db, user)
@@ -732,6 +738,101 @@ def assign_invoice_distributor(
         "id": invoice_id,
         "distributor_id": data.distributor_id,
         "distributor_name": new_name,
+    }
+
+
+@router.post("/invoices/assign-distributor/bulk")
+def assign_invoices_to_distributor_bulk(
+    data: InvoiceBulkDistributorIn,
+    db=Depends(get_db),
+    user=Depends(require_roles("super_admin")),
+):
+    """Credit every settled bill rung by one user to the same distributor.
+
+    This updates attribution only; invoice amounts and recorded payments do not
+    change. It is meant for older walk-in bills that were rung by a zone leader
+    who also distributes, so they can join the same Due to zone cash trail as
+    new bills without opening each one.
+    """
+    biller = db.execute(
+        "SELECT id, name FROM users WHERE id = ?", (data.cashier_id,)
+    ).fetchone()
+    if not biller:
+        raise HTTPException(404, "Biller not found")
+    distributor = db.execute(
+        """SELECT id, name, role, zone_id FROM users
+            WHERE id = ? AND role IN ('distributor', 'zone_admin') AND is_active = 1""",
+        (data.distributor_id,),
+    ).fetchone()
+    if not distributor:
+        raise HTTPException(400, "Select an active distributor or zone leader")
+
+    placeholders = ",".join("?" * len(INVOICE_SETTLED_STATUSES))
+    filters = [
+        "i.cashier_id = ?",
+        "i.profile = ?",
+        f"i.status IN ({placeholders})",
+    ]
+    params = [data.cashier_id, get_active_profile(db), *INVOICE_SETTLED_STATUSES]
+    if not data.replace_existing:
+        filters.append("i.distributor_id IS NULL")
+    rows = db.execute(
+        f"""SELECT i.id, i.invoice_number, i.location_id, i.total,
+                   l.type AS location_type
+              FROM invoices i
+              JOIN locations l ON l.id = i.location_id
+             WHERE {' AND '.join(filters)}
+             ORDER BY i.id""",
+        params,
+    ).fetchall()
+    if not rows:
+        reason = (
+            "No settled bills found for that biller"
+            if data.replace_existing
+            else "No unassigned bills found for that biller"
+        )
+        raise HTTPException(400, reason)
+
+    mismatched = [
+        row["invoice_number"]
+        for row in rows
+        if row["location_type"] != "warehouse"
+        and distributor["zone_id"] != row["location_id"]
+    ]
+    if mismatched:
+        shown = ", ".join(mismatched[:5])
+        more = "" if len(mismatched) <= 5 else f" and {len(mismatched) - 5} more"
+        raise HTTPException(
+            400,
+            f"{distributor['name']} does not belong to the billing zone of "
+            f"{shown}{more}",
+        )
+
+    try:
+        db.executemany(
+            "UPDATE invoices SET distributor_id = ? WHERE id = ?",
+            [(distributor["id"], row["id"]) for row in rows],
+        )
+        db.commit()
+    except sqlite3.Error:
+        db.rollback()
+        raise
+
+    total = round(sum(float(row["total"] or 0) for row in rows), 2)
+    log_audit(
+        db, user["id"], "INVOICE_DISTRIBUTOR_BULK_ASSIGNMENT", "invoices", None,
+        f"{len(rows)} bills by {biller['name']} credited to {distributor['name']}",
+        user["username"],
+    )
+    return {
+        "ok": True,
+        "invoice_count": len(rows),
+        "total": total,
+        "biller_id": biller["id"],
+        "biller_name": biller["name"],
+        "distributor_id": distributor["id"],
+        "distributor_name": distributor["name"],
+        "invoice_numbers": [row["invoice_number"] for row in rows],
     }
 
 

@@ -3383,6 +3383,7 @@ async function invoiceList() {
     ${hasAnyRole('super_admin', 'zone_admin') ? `<div class="toolbar" style="margin-top:0;margin-bottom:10px">
       <button class="primary" onclick="invoiceBulkReceiveCash()">Receive cash from distributor</button>
       <button class="action" onclick="invoiceBulkCollect()">Collect credit bills</button>
+      ${hasRole('super_admin') ? `<button class="action" onclick="invoiceBulkAssignDistributor()">Assign a biller's bills</button>` : ''}
     </div>` : ''}
     <p class="hint">Super admins see every bill. Zone admins see bills for their own zone only. Distributors see bills credited to them. &ldquo;Due to zone&rdquo; means the distributor still holds the cash &mdash; use Receive cash (or Receive cash from distributor for several bills at once) to record handing it to the zone leader. &ldquo;Pending to temple&rdquo; means the zone team holds the cash and has to deposit it &mdash; use Hand over cash (or Payments &rarr; Payment In). Once the temple has the money the bill is Settled. Credit bills are settled with Collect credit.</p>
     <div id="invoiceHistoryTable" class="table-scroll"><table class="sortable-table">
@@ -3938,6 +3939,186 @@ async function invoiceBulkReceiveCashSave() {
     if (errorEl) errorEl.textContent = e.message;
   } finally {
     endSubmit('bulkCash', 'bulkCashSubmit');
+  }
+}
+
+let invoiceBulkAssignState = null;
+
+function invoiceBulkAssignBillers() {
+  const s = invoiceBulkAssignState;
+  if (!s) return [];
+  const billers = new Map();
+  for (const inv of s.rows) {
+    if (!['paid', 'partial', 'unpaid'].includes(inv.status)) continue;
+    if (inv.cashier_id == null) continue;
+    const id = Number(inv.cashier_id);
+    const entry = billers.get(id) || {
+      id,
+      name: inv.cashier_name || `User ${id}`,
+      count: 0,
+      unassigned: 0,
+    };
+    entry.count += 1;
+    if (inv.distributor_id == null) entry.unassigned += 1;
+    billers.set(id, entry);
+  }
+  return [...billers.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function invoiceBulkAssignBillerBills() {
+  const s = invoiceBulkAssignState;
+  if (!s) return [];
+  return s.rows.filter(inv =>
+    Number(inv.cashier_id) === Number(s.cashierId)
+    && ['paid', 'partial', 'unpaid'].includes(inv.status)
+    && (s.replaceExisting || inv.distributor_id == null)
+  );
+}
+
+function invoiceBulkAssignCandidates() {
+  const s = invoiceBulkAssignState;
+  if (!s) return [];
+  const bills = s.rows.filter(inv =>
+    Number(inv.cashier_id) === Number(s.cashierId)
+    && ['paid', 'partial', 'unpaid'].includes(inv.status)
+  );
+  const zoneIds = new Set(bills.map(inv => Number(inv.location_id)));
+  const hasWarehouse = bills.some(inv => {
+    const loc = s.locations.find(item => Number(item.id) === Number(inv.location_id));
+    return loc?.type === 'warehouse';
+  });
+  return s.users
+    .filter(user => ['distributor', 'zone_admin'].includes(user.role) && user.is_active)
+    .filter(user => hasWarehouse || zoneIds.has(Number(user.zone_id)))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function invoiceBulkAssignDefaults(cashierId) {
+  const s = invoiceBulkAssignState;
+  if (!s) return;
+  s.cashierId = Number(cashierId);
+  const candidates = invoiceBulkAssignCandidates();
+  const current = candidates.find(user => Number(user.id) === Number(s.distributorId));
+  s.distributorId = current
+    ? current.id
+    : (candidates.find(user => Number(user.id) === Number(s.cashierId))?.id || candidates[0]?.id || null);
+}
+
+async function invoiceBulkAssignDistributor() {
+  let rows, users, locations;
+  try {
+    [rows, users, locations] = await Promise.all([
+      api('/api/pos/invoices'),
+      api('/api/users'),
+      api('/api/locations'),
+    ]);
+  } catch (e) { toast(e.message, 'error'); return; }
+  const settled = rows.filter(inv => ['paid', 'partial', 'unpaid'].includes(inv.status));
+  if (!settled.length) {
+    toast('No settled bills to assign', 'info');
+    return;
+  }
+  if (!users.some(user => ['distributor', 'zone_admin'].includes(user.role) && user.is_active)) {
+    toast('No active distributor or zone leader', 'error');
+    return;
+  }
+  invoiceBulkAssignState = {
+    rows,
+    users,
+    locations,
+    cashierId: null,
+    distributorId: null,
+    replaceExisting: false,
+  };
+  const billers = invoiceBulkAssignBillers();
+  const first = billers.find(biller => biller.unassigned > 0) || billers[0];
+  if (!first) {
+    toast('No bills to assign', 'info');
+    invoiceBulkAssignState = null;
+    return;
+  }
+  invoiceBulkAssignDefaults(first.id);
+  renderInvoiceBulkAssign();
+}
+
+function renderInvoiceBulkAssign() {
+  const s = invoiceBulkAssignState;
+  if (!s) return;
+  const billers = invoiceBulkAssignBillers();
+  const candidates = invoiceBulkAssignCandidates();
+  const bills = invoiceBulkAssignBillerBills();
+  const total = Math.round(bills.reduce((sum, inv) => sum + Number(inv.total || 0), 0) * 100) / 100;
+  const billerOptions = billers.map(biller =>
+    `<option value="${biller.id}"${Number(biller.id) === Number(s.cashierId) ? ' selected' : ''}>${esc(biller.name)} — ${biller.unassigned} unassigned of ${biller.count} bills</option>`
+  ).join('');
+  const candidateOptions = candidates.map(user =>
+    `<option value="${user.id}"${Number(user.id) === Number(s.distributorId) ? ' selected' : ''}>${esc(user.name)}${user.role === 'zone_admin' ? ' (zone leader)' : ''}</option>`
+  ).join('') || '<option value="">No eligible distributor in this zone</option>';
+  openModal(`<h3>Assign a biller's bills to one distributor</h3>
+    <p class="hint">Every settled bill rung by this user is credited to the chosen distributor. Amounts and recorded payments do not change; cash bills then follow Due to zone &rarr; Receive cash &rarr; Payment In.</p>
+    <div class="form-row"><label>Billed by</label>
+      <select id="bulkAssignBiller" onchange="invoiceBulkAssignSelectBiller(this.value)">${billerOptions}</select>
+    </div>
+    <div class="form-row"><label>Assign to</label>
+      <select id="bulkAssignDistributor" onchange="invoiceBulkAssignSelectDistributor(this.value)">${candidateOptions}</select>
+    </div>
+    <div class="form-row"><label><input type="checkbox" id="bulkAssignReplace" ${s.replaceExisting ? 'checked' : ''} onchange="invoiceBulkAssignToggleReplace(this.checked)"> Also change bills already credited to another distributor</label></div>
+    <div class="mini-stats">
+      <div class="mini-stat"><div class="num" id="bulkAssignCount">${bills.length}</div><div class="lbl">Bills to update</div></div>
+      <div class="mini-stat"><div class="num" id="bulkAssignTotal">&#8377;${total.toFixed(2)}</div><div class="lbl">Bill value</div></div>
+    </div>
+    <p id="bulkAssignError" class="error"></p>
+    <div class="toolbar">
+      <button id="bulkAssignSubmit" class="primary" ${bills.length && candidates.length ? '' : 'disabled'} onclick="invoiceBulkAssignSave()">Assign ${bills.length} bill${bills.length === 1 ? '' : 's'}</button>
+      <button class="action" onclick="invoiceList()">Cancel</button>
+    </div>`);
+}
+
+function invoiceBulkAssignSelectBiller(value) {
+  const s = invoiceBulkAssignState;
+  if (!s) return;
+  s.distributorId = null;
+  invoiceBulkAssignDefaults(value);
+  renderInvoiceBulkAssign();
+}
+
+function invoiceBulkAssignSelectDistributor(value) {
+  const s = invoiceBulkAssignState;
+  if (!s) return;
+  s.distributorId = Number(value);
+}
+
+function invoiceBulkAssignToggleReplace(checked) {
+  const s = invoiceBulkAssignState;
+  if (!s) return;
+  s.replaceExisting = Boolean(checked);
+  renderInvoiceBulkAssign();
+}
+
+async function invoiceBulkAssignSave() {
+  const s = invoiceBulkAssignState;
+  if (!s) return;
+  const cashierId = Number(document.getElementById('bulkAssignBiller')?.value || s.cashierId);
+  const distributorId = Number(document.getElementById('bulkAssignDistributor')?.value || s.distributorId);
+  const errorEl = document.getElementById('bulkAssignError');
+  if (!cashierId || !distributorId) {
+    if (errorEl) errorEl.textContent = 'Choose a biller and a distributor';
+    return;
+  }
+  if (!beginSubmit('bulkAssign', 'bulkAssignSubmit', 'Assigning…')) return;
+  try {
+    const res = await api('/api/pos/invoices/assign-distributor/bulk', { method: 'POST', body: {
+      cashier_id: cashierId,
+      distributor_id: distributorId,
+      replace_existing: s.replaceExisting,
+    }});
+    toast(`Assigned ${res.invoice_count} bill${res.invoice_count === 1 ? '' : 's'} by ${res.biller_name} to ${res.distributor_name}`, 'success');
+    invoiceBulkAssignState = null;
+    invoiceList();
+  } catch (e) {
+    if (errorEl) errorEl.textContent = e.message;
+  } finally {
+    endSubmit('bulkAssign', 'bulkAssignSubmit');
   }
 }
 
