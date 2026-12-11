@@ -235,9 +235,6 @@ CREATE TABLE IF NOT EXISTS distributor_cash_receipts (
 CREATE INDEX IF NOT EXISTS idx_distributor_cash_receipts_invoice
     ON distributor_cash_receipts(invoice_id);
 
-CREATE INDEX IF NOT EXISTS idx_distributor_cash_receipts_number
-    ON distributor_cash_receipts(receipt_number);
-
 CREATE TABLE IF NOT EXISTS distributor_cash_sequences (
     user_id INTEGER PRIMARY KEY REFERENCES users(id),
     next_number INTEGER NOT NULL DEFAULT 0
