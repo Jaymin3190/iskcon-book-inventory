@@ -7,7 +7,7 @@ from .services.profile import PROFILES, PROFILE_TABLES
 
 # Bump this whenever a migration rewrites existing data. A database that is
 # older than this version is backed up before the migration runs.
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 BACKUP_KEEP = 5
 
 SCHEMA = """
@@ -557,6 +557,44 @@ def _migrate_distributor_online_bills(conn):
     )
 
 
+def _migrate_distributor_cash_bills(conn):
+    """Record the customer's cash on older distributor bills.
+
+    A cash bill is rung after the customer pays. Older bills left the money
+    unrecorded when the zone did not take it at billing, so the customer looked
+    like they still owed it and the bill only offered Receive payment. Record
+    the missing amount as cash held by the distributor, so those bills are paid
+    and their cash shows as Due to zone until the zone receives it.
+    """
+    rows = conn.execute(
+        """SELECT i.id, i.total, i.distributor_id, i.cashier_id,
+                  COALESCE((SELECT SUM(p.amount) FROM invoice_payments p
+                             WHERE p.invoice_id = i.id),0) AS paid
+             FROM invoices i
+            WHERE i.distributor_id IS NOT NULL
+              AND i.razorpay_qr_code_id IS NULL
+              AND COALESCE(i.payment_mode, '') = 'cash'
+              AND i.status IN ('paid', 'partial', 'unpaid')
+              AND i.total > 0"""
+    ).fetchall()
+    for invoice_id, total, distributor_id, cashier_id, paid in rows:
+        missing = round(float(total or 0) - float(paid or 0), 2)
+        if missing <= 0.009:
+            continue
+        # Whatever the zone or temple did not take at billing is still with the
+        # distributor who collected it from the customer.
+        receiver = distributor_id or cashier_id
+        if receiver is None:
+            continue
+        conn.execute(
+            """INSERT INTO invoice_payments
+                   (invoice_id, amount, method, received_by, note)
+               VALUES (?,?,?,?,?)""",
+            (invoice_id, missing, "cash", receiver, "Cash held by the distributor"),
+        )
+        conn.execute("UPDATE invoices SET status = 'paid' WHERE id = ?", (invoice_id,))
+
+
 def _has_unique_column_index(conn, table: str, column: str) -> bool:
     for index in conn.execute(f"PRAGMA index_list({table})").fetchall():
         # PRAGMA index_list: seq, name, unique, origin, partial
@@ -849,6 +887,7 @@ def init_db():
     _migrate_client_request_ids(conn)
     _migrate_invoice_payments(conn)
     _migrate_distributor_online_bills(conn)
+    _migrate_distributor_cash_bills(conn)
     _migrate_cash_submission_items(conn)
     _migrate_bank_deposit_items(conn)
     _migrate_bank_direct_amount(conn)

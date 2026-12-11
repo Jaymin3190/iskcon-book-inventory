@@ -1199,7 +1199,7 @@ async function distributorDetails(userId, zoneId, warehouseId = null) {
       ${miniStat('Books sold', s.books_sold)}
       ${miniStat('Discount given', '&#8377;' + Number(s.discount || 0).toFixed(2))}
     </div>
-    <p class="hint">Outstanding is what customers still owe this distributor. Due to zone is cash the distributor has collected but not yet handed to the zone leader &mdash; use Receive cash to record it (use Receive payment for customer dues). Pending to temple is cash the zone team already holds and has not deposited at the temple &mdash; hand it over in Payment In.</p>
+    <p class="hint">Outstanding is what customers still owe this distributor. Due to zone is cash the distributor has collected but not yet handed to the zone leader &mdash; use Receive cash to record it. Pending to temple is cash the zone team already holds and has not deposited at the temple &mdash; hand it over in Payment In. Credit bills are settled with Collect credit.</p>
     <h4>Books sold (${data.books.length})</h4>
     <table><tr><th>Book</th><th>Barcode</th><th>Qty</th><th>Revenue</th></tr>${bookRows}</table>
     <h4>Invoices (${data.invoices.length})</h4>
@@ -1938,7 +1938,7 @@ async function pos() {
             <option value="razorpay">Razorpay</option>
           </select>
         </div>
-        <div class="form-row" id="payCollectedRow" hidden><label>Collected from distributor now (&#8377;)</label><input id="payAmountReceived" type="number" min="0" step="0.01" placeholder="Leave blank to collect later" oninput="renderCart()"></div>
+        <div class="form-row" id="payCollectedRow" hidden><label>Cash received now (&#8377;)</label><input id="payAmountReceived" type="number" min="0" step="0.01" placeholder="Leave blank if the distributor still holds it" oninput="renderCart()"></div>
         <div class="form-row"><label>Payment ref (optional)</label><input id="payRef"></div>
         <div class="form-row"><label>Discount (&#8377;)</label><input id="discount" type="number" min="0" value="" oninput="renderCart()"></div>
       </div>
@@ -1984,8 +1984,9 @@ function billingCollectsCash() {
   return billingCanCollectPayer() && mode === 'cash';
 }
 
-// A distributor bill is money the distributor owes the zone, so it may be
-// collected in full or in part. A walk-in sale is always paid in full.
+// A distributor bill is paid by the customer when it is rung. This field only
+// records how much of that cash the zone or temple took at billing; the rest
+// stays with the distributor and is received later with Receive cash.
 function syncBillingPayer() {
   const distributorBill = billingIsDistributorBill();
   const collectPayer = billingCollectsCash();
@@ -3278,19 +3279,21 @@ function canEditInvoice(inv) {
 }
 
 function canReceiveInvoicePayment(inv) {
-  // Only the zone team collects from a distributor; the distributor always
-  // receives the full amount from the customer.
+  // A cash bill is paid by the customer when it is rung; the distributor's
+  // cash is tracked as Due to zone and moves with Receive cash. Only a credit
+  // bill still has a customer balance to collect.
   if (!hasAnyRole('super_admin', 'zone_admin')) return false;
   if (!isDistributorBill(inv)) return false;
   if (!['paid', 'partial', 'unpaid'].includes(inv.status)) return false;
   if (inv.razorpay_qr_code_id) return false;
+  if (String(inv.payment_mode || '').toLowerCase() !== 'ledger') return false;
   return Number(inv.balance_due || 0) > 0;
 }
 
 function canHandOverCash(inv) {
   // Cash the zone team collected from a customer stays with the zone until it
   // is handed over in Payment In. That is the Pending to temple stage; the
-  // distributor's own pending amount is collected with Receive payment.
+  // distributor's own cash is received with Receive cash first.
   if (!hasAnyRole('super_admin', 'zone_admin', 'temple')) return false;
   if (invoiceStatusLabel(inv) !== 'Pending to temple') return false;
   return Number(inv.cash_remittable || 0) > 0;
@@ -3369,14 +3372,14 @@ async function invoiceList() {
     ${hasAnyRole('super_admin', 'zone_admin') ? `<div class="toolbar" style="margin-top:0;margin-bottom:10px">
       <button class="primary" onclick="invoiceBulkCollect()">Collect from distributor / leader</button>
     </div>` : ''}
-    <p class="hint">Super admins see every bill. Zone admins see bills for their own zone only. Distributors see bills credited to them. &ldquo;Due to zone&rdquo; means the distributor still holds the cash &mdash; use Receive cash to record handing it to the zone leader (use Receive payment for customer dues). &ldquo;Pending to temple&rdquo; means the zone team holds the cash and has to deposit it &mdash; use Hand over cash (or Payments &rarr; Payment In). Once the temple has the money the bill is Settled.</p>
+    <p class="hint">Super admins see every bill. Zone admins see bills for their own zone only. Distributors see bills credited to them. &ldquo;Due to zone&rdquo; means the distributor still holds the cash &mdash; use Receive cash to record handing it to the zone leader. &ldquo;Pending to temple&rdquo; means the zone team holds the cash and has to deposit it &mdash; use Hand over cash (or Payments &rarr; Payment In). Once the temple has the money the bill is Settled. Credit bills are settled with Collect credit.</p>
     <div id="invoiceHistoryTable" class="table-scroll"><table class="sortable-table">
       <tr><th>Invoice</th><th>Date</th><th>Billed by</th><th>Location</th><th>Bill area</th><th>Customer</th><th>Payment</th><th>Status</th><th>Total</th><th>Received</th><th>Due</th><th data-sort="off">Actions</th></tr>
       ${rows.map(i => `<tr class="clickable-row" onclick="rowOpen(event, 'invoiceDetail', ${i.id})">
         <td>${esc(i.invoice_number)}</td><td>${esc(formatAuditTime(i.created_at))}</td><td>${esc(i.cashier_name || '—')}</td><td>${esc(i.location_name)}</td>
         <td>${esc(i.area_name || '—')}</td>
         <td>${esc(i.customer_name || '')}</td><td>${esc(i.razorpay_qr_code_id ? 'RAZORPAY' : i.payment_mode.toUpperCase())}</td><td><span class="badge ${esc(invoiceStatusClass(i))}">${esc(invoiceStatusLabel(i))}</span></td><td>&#8377;${Number(i.total).toFixed(2)}</td><td>&#8377;${Number(i.amount_paid || 0).toFixed(2)}</td><td>${Number(i.balance_due || 0) > 0 ? `<strong>&#8377;${Number(i.balance_due).toFixed(2)}</strong>` : '&#8377;0.00'}</td>
-        <td>${['paid', 'partial', 'unpaid'].includes(i.status) ? `<button class="action" onclick="downloadInvoicePdf(${i.id})">PDF</button>` : ''}${canHandOverCash(i) ? `<button class="action" onclick="event.stopPropagation(); invoiceHandover(${i.id})">Hand over cash</button>` : ''}${canReceiveDistributorCash(i) ? `<button class="action" onclick="event.stopPropagation(); invoiceReceiveDistributorCash(${i.id})">Receive cash</button>` : ''}${canEditInvoice(i) ? `<button class="action" onclick="invoiceEdit(${i.id})">Edit</button>` : ''}${canReceiveInvoicePayment(i) ? `<button class="action" onclick="invoiceReceivePayment(${i.id})">Receive payment</button>` : ''}${i.status === 'pending' ? `<button class="action" onclick="checkInvoicePayment(${i.id})">Check payment</button>` : ''}${(i.status !== 'pending' || hasRole('super_admin')) && (canDeleteAny || (state.user.role !== 'distributor' && i.cashier_id === state.user.id)) ? `<button class="danger" onclick="event.stopPropagation(); invoiceDelete(${i.id})">Delete</button>` : ''}</td>
+        <td>${['paid', 'partial', 'unpaid'].includes(i.status) ? `<button class="action" onclick="downloadInvoicePdf(${i.id})">PDF</button>` : ''}${canHandOverCash(i) ? `<button class="action" onclick="event.stopPropagation(); invoiceHandover(${i.id})">Hand over cash</button>` : ''}${canReceiveDistributorCash(i) ? `<button class="action" onclick="event.stopPropagation(); invoiceReceiveDistributorCash(${i.id})">Receive cash</button>` : ''}${canEditInvoice(i) ? `<button class="action" onclick="invoiceEdit(${i.id})">Edit</button>` : ''}${canReceiveInvoicePayment(i) ? `<button class="action" onclick="invoiceReceivePayment(${i.id})">Collect credit</button>` : ''}${i.status === 'pending' ? `<button class="action" onclick="checkInvoicePayment(${i.id})">Check payment</button>` : ''}${(i.status !== 'pending' || hasRole('super_admin')) && (canDeleteAny || (state.user.role !== 'distributor' && i.cashier_id === state.user.id)) ? `<button class="danger" onclick="event.stopPropagation(); invoiceDelete(${i.id})">Delete</button>` : ''}</td>
       </tr>`).join('') || '<tr><td colspan="12" class="hint">No invoices yet.</td></tr>'}
     </table></div>`);
 }
@@ -3441,7 +3444,7 @@ async function invoiceDetail(invoiceId) {
       ${canHandOverCash(inv) ? `<button class="primary" onclick="invoiceHandover(${inv.id})">Hand over cash</button>` : ''}
       ${canReceiveDistributorCash(inv) ? `<button class="primary" onclick="invoiceReceiveDistributorCash(${inv.id})">Receive cash</button>` : ''}
       ${canEditInvoice(inv) ? `<button class="action" onclick="invoiceEdit(${inv.id})">Edit</button>` : ''}
-      ${canReceiveInvoicePayment(inv) ? `<button class="primary" onclick="invoiceReceivePayment(${inv.id})">Receive payment</button>` : ''}
+      ${canReceiveInvoicePayment(inv) ? `<button class="primary" onclick="invoiceReceivePayment(${inv.id})">Collect credit</button>` : ''}
       ${inv.status === 'pending' ? `<button class="action" onclick="checkInvoicePayment(${inv.id})">Check payment</button>` : ''}
       ${hasRole('super_admin') && inv.status === 'pending' ? `<button class="danger" onclick="invoiceDelete(${inv.id})">Delete bill</button>` : ''}
       <button class="action" onclick="invoiceList()">Back</button>
@@ -3497,8 +3500,8 @@ async function invoiceReceivePayment(invoiceId) {
   try { inv = await api('/api/pos/invoices/' + invoiceId); }
   catch (e) { toast(e.message, 'error'); return; }
   const due = Math.max(0, Number(inv.balance_due || 0));
-  openModal(`<h3>Collect from distributor / zone leader</h3>
-    <p class="hint">${esc(inv.invoice_number)} &middot; ${esc(inv.distributor_name || inv.cashier_name || 'Distributor / zone leader')}. Leave cash if the zone team collected it; it will then appear in Payment in for handover.</p>
+  openModal(`<h3>Collect a credit bill</h3>
+    <p class="hint">${esc(inv.invoice_number)} &middot; ${esc(inv.distributor_name || inv.cashier_name || 'Distributor / zone leader')}. This credit bill still has a balance. Record the money handed over; it will then appear in Payment in for handover.</p>
     <div class="mini-stats">
       ${miniStat('Bill total', '&#8377;' + Number(inv.total).toFixed(2))}
       ${miniStat('Already collected', '&#8377;' + Number(inv.amount_paid || 0).toFixed(2))}

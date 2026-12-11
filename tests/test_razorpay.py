@@ -255,10 +255,13 @@ class RazorpayIntegrationTests(unittest.TestCase):
             (result["invoice_id"],),
         ).fetchone()
         self.assertEqual(tuple(invoice), (2, 2, 3))
-        # A distributor bill is due to the zone until the zone collects it.
-        self.assertEqual(result["status"], "unpaid")
-        self.assertEqual(result["amount_paid"], 0)
-        self.assertEqual(result["balance_due"], 150.25)
+        # A cash bill is rung after the customer pays, so it is paid. The
+        # distributor collected the money, so it is Due to zone, not a customer
+        # due.
+        self.assertEqual(result["status"], "paid")
+        self.assertEqual(result["amount_paid"], 150.25)
+        self.assertEqual(result["balance_due"], 0)
+        self.assertEqual(result["distributor_cash"], 150.25)
 
     def test_distributor_online_bill_is_settled_at_billing(self):
         admin = self.db.execute("SELECT * FROM users WHERE id = 3").fetchone()

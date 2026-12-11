@@ -73,6 +73,16 @@ def invoice_status_for(total, amount_paid) -> str:
     return "paid"
 
 
+def collected_amount(value, total) -> float:
+    """Validate the cash the zone or temple received at billing."""
+    amount = round(float(value), 2)
+    if amount < 0:
+        raise HTTPException(400, "Amount collected cannot be negative")
+    if amount > total + 0.009:
+        raise HTTPException(400, "Amount collected cannot exceed the invoice total")
+    return min(amount, total)
+
+
 def paid_total(db, invoice_id) -> float:
     row = db.execute(
         "SELECT COALESCE(SUM(amount),0) AS paid FROM invoice_payments WHERE invoice_id = ?",
@@ -396,27 +406,42 @@ def create_invoice(data: InvoiceIn, db=Depends(get_db), user=Depends(require_rol
     if data.payment_mode == "ledger" and distributor_id is None:
         raise HTTPException(400, "Credit bills must be assigned to a distributor or zone leader")
 
+    payment_allocations = []
     if distributor_id is not None:
-        # Only cash the distributor collected is due to the zone. A UPI, card
-        # or Razorpay payment reaches the temple directly, so that bill is
-        # settled at billing (Razorpay once the webhook confirms it). For cash,
-        # an amount may be collected from the distributor at billing, in full
-        # or in part; the rest stays due to the zone.
+        # The customer pays in full when a cash bill is rung. The part the zone
+        # or temple took at billing is split from the part the distributor
+        # still holds, so the bill is always paid while the cash position stays
+        # visible as Due to zone / Pending to temple. A credit bill is the only
+        # kind that leaves a customer balance.
         amount_paid = 0.0
         if data.payment_mode == "razorpay":
             status = "pending"
         elif data.payment_mode in ("upi", "card"):
             amount_paid = total
             status = invoice_status_for(total, amount_paid)
-        else:
+            payment_allocations.append((total, user["id"], None))
+        elif data.payment_mode == "ledger":
             if data.amount_received is not None:
-                amount_paid = round(float(data.amount_received), 2)
-                if amount_paid < 0:
-                    raise HTTPException(400, "Amount collected cannot be negative")
-                if amount_paid > total + 0.009:
-                    raise HTTPException(400, "Amount collected cannot exceed the invoice total")
-                amount_paid = min(amount_paid, total)
+                amount_paid = collected_amount(data.amount_received, total)
             status = invoice_status_for(total, amount_paid)
+            if amount_paid > 0:
+                payment_allocations.append(
+                    (amount_paid, user["id"],
+                     "Down payment at billing" if amount_paid < total else None)
+                )
+        else:
+            received = 0.0
+            if data.amount_received is not None:
+                received = collected_amount(data.amount_received, total)
+            held_by_distributor = round(total - received, 2)
+            amount_paid = total
+            status = invoice_status_for(total, amount_paid)
+            if received > 0:
+                payment_allocations.append((received, user["id"], "Cash received at billing"))
+            if held_by_distributor > 0:
+                payment_allocations.append(
+                    (held_by_distributor, distributor_id, "Cash held by the distributor")
+                )
     elif data.payment_mode == "razorpay":
         amount_paid = 0
         status = "pending"
@@ -430,6 +455,7 @@ def create_invoice(data: InvoiceIn, db=Depends(get_db), user=Depends(require_rol
                 raise HTTPException(400, "Walk-in bills must be paid in full")
         amount_paid = total
         status = invoice_status_for(total, amount_paid)
+        payment_allocations.append((total, user["id"], None))
 
     area_name = clean_area_name(data.area_name)
     location_warning = None
@@ -473,13 +499,13 @@ def create_invoice(data: InvoiceIn, db=Depends(get_db), user=Depends(require_rol
                 (qr_code["id"], qr_code["image_url"], iid),
             )
         elif amount_paid > 0:
-            db.execute(
-                """INSERT INTO invoice_payments
-                       (invoice_id, amount, method, reference, received_by, note)
-                   VALUES (?,?,?,?,?,?)""",
-                (iid, amount_paid, data.payment_mode, data.payment_ref, user["id"],
-                 "Initial payment at billing" if amount_paid < total else None),
-            )
+            for amount, received_by, note in payment_allocations:
+                db.execute(
+                    """INSERT INTO invoice_payments
+                           (invoice_id, amount, method, reference, received_by, note)
+                       VALUES (?,?,?,?,?,?)""",
+                    (iid, amount, data.payment_mode, data.payment_ref, received_by, note),
+                )
         db.commit()
     except sqlite3.IntegrityError:
         # A near-simultaneous double submit raced past the lookup above. The

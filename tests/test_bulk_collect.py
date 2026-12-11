@@ -55,7 +55,9 @@ class BulkCollectionTests(unittest.TestCase):
             distributor_id=distributor_id,
             customer_name="Customer",
             customer_phone="9999999999",
-            payment_mode="cash",
+            # Cash bills are paid by the customer at billing; a credit bill is
+            # what the zone still collects from the distributor.
+            payment_mode="ledger",
             items=[pos.InvoiceItemIn(barcode="1234567890", qty=1)],
         )
         return pos.create_invoice(data, db=self.db, user=self.admin)

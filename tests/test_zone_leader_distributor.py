@@ -1,7 +1,7 @@
 import sqlite3
 import unittest
 
-from app.database import SCHEMA
+from app.database import SCHEMA, _migrate_distributor_cash_bills
 from app.routers import pos
 from app.routers.reports import (
     distributor_details,
@@ -78,15 +78,16 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
         own = self.bill(self.zone_leader, distributor_id=2, amount_received=40)
         # The customer's cash is with the distributor (the leader acting as
         # one), so it is Due to zone until the leader records receiving it.
+        self.assertEqual(own["status"], "paid")
         self.assertEqual(own["cash_remittable"], 0)
-        self.assertEqual(own["distributor_cash"], 40)
+        self.assertEqual(own["distributor_cash"], 100)
         walk_in = self.bill(self.zone_leader)
         listed = {
             row["invoice_number"]: row
             for row in pos.list_invoices(db=self.db, user=self.zone_leader)
         }
         self.assertEqual(listed[own["invoice_number"]]["cash_remittable"], 0)
-        self.assertEqual(listed[own["invoice_number"]]["distributor_cash"], 40)
+        self.assertEqual(listed[own["invoice_number"]]["distributor_cash"], 100)
         # The bill knows which zone leader can hand its cash over, so the
         # invoice screen can open Payment In straight from the bill.
         self.assertEqual(listed[own["invoice_number"]]["zone_id"], 2)
@@ -114,15 +115,16 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
         self.assertIn(2, distributors)
         self.assertEqual(distributors[2]["books_sold"], 3)
         self.assertEqual(distributors[2]["revenue"], 300)
-        # The leader's own distributor bill is still due to the zone; only the
-        # walk-in bill he rang himself counts as cash already with the zone.
-        self.assertEqual(distributors[2]["due_to_zone"], 40)
+        # Both credited bills carry cash the leader collected as the
+        # distributor; only the walk-in bill he rang himself counts as cash
+        # already with the zone.
+        self.assertEqual(distributors[2]["due_to_zone"], 200)
         self.assertEqual(distributors[2]["pending_to_temple"], 100)
 
         details = distributor_details(2, db=self.db, user=self.super_admin)
         self.assertEqual(details["summary"]["invoice_count"], 3)
         self.assertEqual(details["summary"]["books_sold"], 3)
-        self.assertEqual(details["summary"]["due_to_zone"], 40)
+        self.assertEqual(details["summary"]["due_to_zone"], 200)
         self.assertEqual(details["summary"]["pending_to_temple"], 100)
         detail_numbers = {invoice["invoice_number"] for invoice in details["invoices"]}
         self.assertEqual(
@@ -303,6 +305,45 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
         self.assertEqual(remaining["count"], 0)
         self.assertIn("already been handed over", " ".join(remaining["errors"]))
 
+    def test_cash_bill_without_an_amount_is_paid_and_due_to_zone(self):
+        distributor = self.db.execute("SELECT * FROM users WHERE id = 3").fetchone()
+        billed = self.bill(distributor)
+        owed = self.bill(self.zone_leader, distributor_id=2)
+
+        for result in (billed, owed):
+            # The customer paid when the bill was rung, so nothing is due from
+            # them; the whole amount is cash the distributor still holds.
+            self.assertEqual(result["status"], "paid")
+            self.assertEqual(result["amount_paid"], 100)
+            self.assertEqual(result["balance_due"], 0)
+            self.assertEqual(result["distributor_cash"], 100)
+            self.assertEqual(result["cash_remittable"], 0)
+
+    def test_migration_records_old_cash_bills_as_cash_with_the_distributor(self):
+        self.db.execute(
+            """INSERT INTO invoices
+                   (invoice_number, location_id, payment_mode, subtotal, discount,
+                    total, status, cashier_id, distributor_id)
+               VALUES ('OLD-CASH', 2, 'cash', 100, 0, 100, 'unpaid', 3, 3)"""
+        )
+        self.db.commit()
+        invoice_id = self.db.execute(
+            "SELECT id FROM invoices WHERE invoice_number = 'OLD-CASH'"
+        ).fetchone()["id"]
+
+        _migrate_distributor_cash_bills(self.db)
+
+        invoice = pos.get_invoice(invoice_id, db=self.db, user=self.super_admin)
+        self.assertEqual(invoice["status"], "paid")
+        self.assertEqual(invoice["balance_due"], 0)
+        self.assertEqual(invoice["distributor_cash"], 100)
+        # A second run must not record the money twice.
+        _migrate_distributor_cash_bills(self.db)
+        payments = self.db.execute(
+            "SELECT COUNT(*) FROM invoice_payments WHERE invoice_id = ?", (invoice_id,)
+        ).fetchone()[0]
+        self.assertEqual(payments, 1)
+
     def test_distributor_cash_is_due_to_zone_until_received(self):
         from app.routers import payments
 
@@ -360,7 +401,7 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as raised:
             pos.receive_distributor_cash(
                 billed["invoice_id"],
-                pos.DistributorCashIn(amount=80),
+                pos.DistributorCashIn(amount=120),
                 db=self.db,
                 user=self.zone_leader,
             )
