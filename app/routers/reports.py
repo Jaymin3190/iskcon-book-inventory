@@ -1386,7 +1386,7 @@ def distributors_report(zone_id: int = None, db=Depends(get_db), user=Depends(re
               FROM users u
               LEFT JOIN locations l ON l.id = u.zone_id
               WHERE {where}
-              ORDER BY l.name, invoice_count DESC, u.name"""
+              ORDER BY books_sold DESC, invoice_count DESC, u.name"""
     rows = []
     for row in db.execute(sql, params).fetchall():
         data = dict(row)

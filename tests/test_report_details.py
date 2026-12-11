@@ -225,6 +225,14 @@ class ReportDetailsTests(unittest.TestCase):
         self.assertEqual(details["transfer_count"], 2)
         self.assertEqual(details["total_units"], 15)
 
+    def test_distributor_list_is_ordered_by_books_sold(self):
+        rows = distributors_report(db=self.db, user=self.super_admin)
+
+        books = [row["books_sold"] for row in rows]
+        self.assertEqual(books, sorted(books, reverse=True))
+        self.assertEqual(rows[0]["id"], 1)
+        self.assertEqual(rows[0]["books_sold"], 11)
+
     def test_pending_to_temple_is_cash_collected_minus_handed_over(self):
         self.db.execute(
             """INSERT INTO users (id, username, password_hash, name, role, zone_id)
