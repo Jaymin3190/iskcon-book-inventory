@@ -1914,13 +1914,12 @@ async function pos() {
     <div class="card">
       <h2>Quick-scan billing</h2>
       <div class="toolbar pos-scan-toolbar" id="scanBox">
-        ${isZoneMapped ? `<span class="billing-location">Billing zone: <strong>${esc(billingLocation.name)}</strong></span>` : `<select id="billLoc" style="max-width:220px" onchange="renderPosDistributorOptions()">${locs.map(l => `<option value="${l.id}" ${String(l.id) === String(defLoc) ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select>`}
+        ${isZoneMapped ? `<span class="billing-location">Billing zone: <strong>${esc(billingLocation.name)}</strong></span>` : `<select id="billLoc" style="max-width:220px" onchange="renderPosDistributorOptions(); loadPosManualBooks(this.value)">${locs.map(l => `<option value="${l.id}" ${String(l.id) === String(defLoc) ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select>`}
         <input id="scanInput" placeholder="Scan / type barcode or ISBN, press Enter" style="flex:1" onkeydown="if(event.key==='Enter')doScan(this.value)">
         <button id="cameraToggle" class="primary" onclick="openScannerPOS()">Scan with camera</button>
         <button class="action" onclick="invoiceList()">Invoice history</button>
         <select id="manualBook" onchange="posAddBySelect(this.value)" style="max-width:260px">
-          <option value="">&mdash; manual search &mdash;</option>
-          ${books.map(b => `<option value="${b.barcode}">${esc(b.title)}</option>`).join('')}
+          <option value="">Loading assigned books...</option>
         </select>
       </div>
       <div id="posDistributorRow" class="form-row" style="max-width:420px"></div>
@@ -1958,6 +1957,7 @@ async function pos() {
       </div>
     </div>`;
   renderPosDistributorOptions();
+  await loadPosManualBooks(defLoc);
   renderCart();
   toggleUpiQr();
   document.getElementById('scanInput').focus();
@@ -2186,6 +2186,33 @@ function posAddBySelect(val) {
     try { const b = await api('/api/books/lookup/' + encodeURIComponent(val)); addToCart(b); toast(b.title + ' added', 'success'); }
     catch (e) { toast(e.message, 'error'); }
   })();
+}
+
+async function loadPosManualBooks(locationId) {
+  const select = document.getElementById('manualBook');
+  if (!select) return;
+  if (!locationId) {
+    select.innerHTML = '<option value="">No billing location selected</option>';
+    return;
+  }
+  select.innerHTML = '<option value="">Loading assigned books...</option>';
+  try {
+    const stock = await api('/api/stock?location_id=' + encodeURIComponent(locationId));
+    const selectedLocationId = document.getElementById('billLoc')?.value || state.user?.zone_id;
+    if (Number(selectedLocationId) !== Number(locationId)) return;
+    const availableBookIds = new Set(
+      stock.filter(item => Number(item.qty) > 0).map(item => Number(item.book_id))
+    );
+    const books = state.books.filter(book => availableBookIds.has(Number(book.id)));
+    select.innerHTML = books.length
+      ? `<option value="">&mdash; manual search &mdash;</option>${books.map(book => `<option value="${esc(book.barcode)}">${esc(book.title)}</option>`).join('')}`
+      : '<option value="">No books in stock at this location</option>';
+  } catch (e) {
+    const selectedLocationId = document.getElementById('billLoc')?.value || state.user?.zone_id;
+    if (Number(selectedLocationId) !== Number(locationId)) return;
+    select.innerHTML = '<option value="">Could not load assigned books</option>';
+    toast(e.message, 'error');
+  }
 }
 
 async function doScan(code, opts = {}) {
