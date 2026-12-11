@@ -1,7 +1,11 @@
 import sqlite3
 import unittest
 
-from app.database import SCHEMA, _migrate_distributor_cash_bills
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.auth import get_current_user
+from app.database import SCHEMA, _migrate_distributor_cash_bills, get_db
 from app.routers import pos
 from app.routers.reports import (
     distributor_details,
@@ -642,6 +646,92 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
             )
         self.assertEqual(mixed.exception.status_code, 400)
         self.assertIn("one distributor", mixed.exception.detail)
+
+
+class BulkAssignRouteTests(unittest.TestCase):
+    """The bulk assignment is reachable over HTTP and super-admin only."""
+
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:", check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA foreign_keys = ON")
+        self.db.executescript(SCHEMA)
+        self.db.executemany(
+            """INSERT INTO locations (id, code, name, type, parent_id)
+               VALUES (?, ?, ?, ?, ?)""",
+            [
+                (1, "WH", "Warehouse", "warehouse", None),
+                (2, "ZONE-A", "Zone A", "zone", 1),
+            ],
+        )
+        self.db.executemany(
+            """INSERT INTO users (id, username, password_hash, name, role, zone_id)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            [
+                (1, "root", "not-used", "Root", "super_admin", None),
+                (6, "murali", "not-used", "Murali", "zone_admin", 2),
+            ],
+        )
+        self.db.execute(
+            """INSERT INTO books (id, title, barcode, price)
+               VALUES (1, 'Book A', '111', 100)"""
+        )
+        self.db.execute(
+            "INSERT INTO stock (book_id, location_id, qty) VALUES (1, 2, 20)"
+        )
+        self.db.commit()
+        self.super_admin = self.db.execute(
+            "SELECT * FROM users WHERE id = 1"
+        ).fetchone()
+        self.biller = self.db.execute(
+            "SELECT * FROM users WHERE id = 6"
+        ).fetchone()
+
+    def tearDown(self):
+        self.db.close()
+
+    def bill(self):
+        return pos.create_invoice(
+            pos.InvoiceIn(
+                customer_name="Customer",
+                customer_phone="9999999999",
+                payment_mode="cash",
+                items=[pos.InvoiceItemIn(barcode="111", qty=1)],
+            ),
+            db=self.db,
+            user=self.biller,
+        )
+
+    def client_for(self, user):
+        app = FastAPI()
+        app.include_router(pos.router)
+        app.dependency_overrides[get_current_user] = lambda: user
+        app.dependency_overrides[get_db] = lambda: self.db
+        return TestClient(app)
+
+    def test_super_admin_can_assign_a_billers_bills_over_http(self):
+        billed = self.bill()
+
+        with self.client_for(self.super_admin) as admin:
+            response = admin.post(
+                "/api/pos/invoices/assign-distributor/bulk",
+                json={"cashier_id": 6, "distributor_id": 6},
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["invoice_count"], 1)
+        invoice = pos.get_invoice(
+            billed["invoice_id"], db=self.db, user=self.super_admin
+        )
+        self.assertEqual(invoice["distributor_cash"], 100)
+
+    def test_zone_leader_cannot_assign_a_billers_bills(self):
+        self.bill()
+        with self.client_for(self.biller) as leader:
+            response = leader.post(
+                "/api/pos/invoices/assign-distributor/bulk",
+                json={"cashier_id": 6, "distributor_id": 6},
+            )
+        self.assertEqual(response.status_code, 403)
 
 
 if __name__ == "__main__":
