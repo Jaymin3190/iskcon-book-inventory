@@ -412,6 +412,27 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
         self.assertEqual(distributors[3]["due_to_zone"], 100)
         self.assertEqual(distributors[3]["pending_to_temple"], 0)
 
+    def test_assigning_the_zone_leader_makes_walk_in_cash_due_to_zone(self):
+        # A bill rung without selecting the leader as distributor is a walk-in
+        # sale, so the zone holds its cash. Assigning the leader moves the same
+        # cash into the Due to zone stage without changing the payment.
+        walk_in = self.bill(self.zone_leader)
+        before = pos.get_invoice(walk_in["invoice_id"], db=self.db, user=self.super_admin)
+        self.assertEqual(before["distributor_cash"], 0)
+        self.assertEqual(before["cash_remittable"], 100)
+
+        pos.assign_invoice_distributor(
+            walk_in["invoice_id"],
+            pos.InvoiceDistributorIn(distributor_id=2),
+            db=self.db,
+            user=self.super_admin,
+        )
+
+        after = pos.get_invoice(walk_in["invoice_id"], db=self.db, user=self.super_admin)
+        self.assertEqual(after["distributor_id"], 2)
+        self.assertEqual(after["distributor_cash"], 100)
+        self.assertEqual(after["cash_remittable"], 0)
+
     def test_migration_records_old_cash_bills_as_cash_with_the_distributor(self):
         self.db.execute(
             """INSERT INTO invoices
