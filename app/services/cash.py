@@ -44,10 +44,14 @@ def distributor_collected_subquery(
     (see :func:`distributor_cash_receipts_subquery`). Cash taken by the temple
     or a super admin stays temple cash (see :func:`temple_cash_subquery`).
 
-    Older cash bills recorded the zone leader as the receiver. They still count
-    as the distributor's cash until it is received. A credit bill is different:
-    money the zone collects from the distributor later already belongs to the
-    zone.
+    Two exceptions keep older bills honest:
+
+    * A bill whose cash the zone already handed over before distributor cash
+      was tracked keeps that cash with the zone (see
+      :func:`legacy_zone_handover_subquery`), so a settled or part-settled bill
+      does not jump back to Due to zone.
+    * A credit bill's money that the zone collects later already belongs to the
+      zone.
     """
     return (
         f"COALESCE((SELECT SUM({payment}.amount) "
@@ -57,9 +61,9 @@ def distributor_collected_subquery(
         f"WHERE {payment}.invoice_id = {invoice}.id "
         f"AND {payment}.method = 'cash' "
         f"AND ({receiver}.role = 'distributor' "
-        f"OR ({invoice}.distributor_id IS NOT NULL "
-        f"AND {invoice}.payment_mode = 'cash' "
-        f"AND {receiver}.role = 'zone_admin'))),0)"
+        f"OR ({receiver}.role = 'zone_admin' "
+        f"AND {distributor_bill_condition(invoice)} "
+        f"AND NOT {legacy_zone_handover_subquery(invoice)}))),0)"
     )
 
 
@@ -70,8 +74,10 @@ def leader_collected_subquery(
 
     Cash on a cash bill credited to a distributor is never the zone's until the
     leader records receiving it from the distributor, so it is excluded here
-    even when the leader rang the bill and took the money at billing. Money the
-    zone collects from a credit bill is already its own, so that still counts.
+    even when the leader rang the bill and took the money at billing. A bill
+    whose cash the zone already handed over before distributor cash was tracked
+    is different: that cash has always been the zone's, so it still counts.
+    Money the zone collects from a credit bill is already its own too.
     """
     return (
         f"COALESCE((SELECT SUM({payment}.amount) "
@@ -81,8 +87,16 @@ def leader_collected_subquery(
         f"WHERE {payment}.invoice_id = {invoice}.id "
         f"AND {payment}.method = 'cash' "
         f"AND {receiver}.role = 'zone_admin' "
-        f"AND NOT ({invoice}.distributor_id IS NOT NULL "
-        f"AND {invoice}.payment_mode = 'cash')),0)"
+        f"AND NOT ({distributor_bill_condition(invoice)} "
+        f"AND NOT {legacy_zone_handover_subquery(invoice)})),0)"
+    )
+
+
+def distributor_bill_condition(invoice: str = "i") -> str:
+    """True for a cash bill that is credited to a distributor."""
+    return (
+        f"({invoice}.distributor_id IS NOT NULL "
+        f"AND {invoice}.payment_mode = 'cash')"
     )
 
 
@@ -99,6 +113,22 @@ def cash_handed_over_subquery(invoice: str = "i", item: str = "dci") -> str:
     return (
         f"COALESCE((SELECT SUM({item}.amount) FROM cash_submission_items {item} "
         f"WHERE {item}.invoice_id = {invoice}.id),0)"
+    )
+
+
+def legacy_zone_handover_subquery(invoice: str = "i") -> str:
+    """True when a handover was recorded before distributor cash was tracked.
+
+    Older Payment In receipts were made against the whole bill while the zone
+    was holding all of its cash, so they never had a Receive cash step first.
+    That cash belongs to the zone and must stay there, otherwise a bill that was
+    already handed over would reappear as Due to zone. Handovers made since are
+    always preceded by a Receive cash receipt, so they still follow the
+    distributor first.
+    """
+    return (
+        f"({cash_handed_over_subquery(invoice)} > 0 "
+        f"AND {distributor_cash_receipts_subquery(invoice)} = 0)"
     )
 
 

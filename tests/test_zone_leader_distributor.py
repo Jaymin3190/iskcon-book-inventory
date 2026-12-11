@@ -75,6 +75,22 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
             user=user,
         )
 
+    def hand_over(self, invoice, amount):
+        submission_id = self.db.execute(
+            """INSERT INTO cash_submissions
+                   (receipt_number, zone_id, submitted_by, recorded_by,
+                    amount, invoice_count)
+               VALUES (?, 2, 2, 1, ?, 1)""",
+            (f"RCV-legacy-{invoice['invoice_id']}", amount),
+        ).lastrowid
+        self.db.execute(
+            """INSERT INTO cash_submission_items
+                   (submission_id, invoice_id, invoice_number, amount)
+               VALUES (?, ?, ?, ?)""",
+            (submission_id, invoice["invoice_id"], invoice["invoice_number"], amount),
+        )
+        self.db.commit()
+
     def test_zone_leader_can_be_the_distributor_on_a_bill(self):
         # A super admin bills a zone sale in the leader's name.
         assigned = self.bill(self.super_admin, distributor_id=2)
@@ -415,6 +431,58 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
         }
         self.assertEqual(distributors[3]["due_to_zone"], 100)
         self.assertEqual(distributors[3]["pending_to_temple"], 0)
+
+    def test_old_bill_handed_over_before_the_split_stays_settled(self):
+        # Older Payment In receipts were recorded against the whole bill while
+        # the zone held all of its cash. Once the bill is credited to the zone
+        # leader as distributor, that cash must not jump back to Due to zone.
+        billed = self.bill(self.zone_leader, distributor_id=2, amount_received=100)
+        self.hand_over(billed, 100)
+        invoice = pos.get_invoice(
+            billed["invoice_id"], db=self.db, user=self.super_admin
+        )
+        self.assertEqual(invoice["distributor_cash"], 0)
+        self.assertEqual(invoice["cash_remittable"], 0)
+        districts = {
+            row["id"]: row
+            for row in distributors_report(db=self.db, user=self.super_admin)
+        }
+        self.assertEqual(districts[2]["due_to_zone"], 0)
+        self.assertEqual(districts[2]["pending_to_temple"], 0)
+
+    def test_old_partly_handed_over_bill_stays_pending_to_temple(self):
+        # Only part of the cash reached the temple before the split. The rest
+        # stays where it already was, with the zone, not with the distributor.
+        billed = self.bill(self.zone_leader, distributor_id=2, amount_received=100)
+        self.hand_over(billed, 60)
+        invoice = pos.get_invoice(
+            billed["invoice_id"], db=self.db, user=self.super_admin
+        )
+        self.assertEqual(invoice["distributor_cash"], 0)
+        self.assertEqual(invoice["cash_remittable"], 40)
+        districts = {
+            row["id"]: row
+            for row in distributors_report(db=self.db, user=self.super_admin)
+        }
+        self.assertEqual(districts[2]["due_to_zone"], 0)
+        self.assertEqual(districts[2]["pending_to_temple"], 40)
+
+    def test_new_bill_receives_then_hands_over_and_settles(self):
+        # A handover made now always follows Receive cash, so the whole bill
+        # still settles even though the cash started with the distributor.
+        billed = self.bill(self.zone_leader, distributor_id=2, amount_received=100)
+        pos.receive_distributor_cash(
+            billed["invoice_id"],
+            pos.DistributorCashIn(amount=100),
+            db=self.db,
+            user=self.zone_leader,
+        )
+        self.hand_over(billed, 100)
+        invoice = pos.get_invoice(
+            billed["invoice_id"], db=self.db, user=self.super_admin
+        )
+        self.assertEqual(invoice["distributor_cash"], 0)
+        self.assertEqual(invoice["cash_remittable"], 0)
 
     def test_assigning_the_zone_leader_makes_walk_in_cash_due_to_zone(self):
         # A bill rung without selecting the leader as distributor is a walk-in
