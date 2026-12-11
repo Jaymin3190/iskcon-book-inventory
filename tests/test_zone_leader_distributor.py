@@ -301,6 +301,13 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
         self.assertEqual(received["distributor_cash"], 0)
         self.assertEqual(received["cash_remittable"], 100)
 
+        invoice = pos.get_invoice(own["invoice_id"], db=self.db, user=self.super_admin)
+        self.assertEqual(invoice["cash_handovers"], [])
+        self.assertEqual(len(invoice["distributor_receipts"]), 1)
+        self.assertEqual(invoice["distributor_receipts"][0]["amount"], 100)
+        self.assertEqual(invoice["distributor_receipts"][0]["received_by_name"], "Leader A")
+        self.assertEqual(invoice["distributor_receipts"][0]["recorded_by_name"], "Root")
+
         preview = payments.preview_payment(
             payments.PaymentPreviewIn(user_id=2, receipt_numbers=[number]),
             db=self.db,
@@ -316,6 +323,14 @@ class ZoneLeaderAsDistributorTests(unittest.TestCase):
         )
         self.assertEqual(result["amount"], 100)
         self.assertEqual([item["invoice_number"] for item in result["items"]], [number])
+
+        invoice = pos.get_invoice(own["invoice_id"], db=self.db, user=self.super_admin)
+        self.assertEqual(len(invoice["cash_handovers"]), 1)
+        handover = invoice["cash_handovers"][0]
+        self.assertEqual(handover["receipt_number"], result["receipt_number"])
+        self.assertEqual(handover["amount"], 100)
+        self.assertEqual(handover["submitted_by_name"], "Leader A")
+        self.assertEqual(handover["recorded_by_name"], "Root")
 
         remaining = payments.preview_payment(
             payments.PaymentPreviewIn(user_id=2, receipt_numbers=[number]),

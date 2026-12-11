@@ -664,6 +664,27 @@ def get_invoice(invoice_id: int, db=Depends(get_db), user=Depends(require_roles(
             ORDER BY p.id""",
         (invoice_id,),
     ).fetchall()
+    distributor_receipts = db.execute(
+        """SELECT r.*, u.name AS received_by_name, v.name AS recorded_by_name
+             FROM distributor_cash_receipts r
+             LEFT JOIN users u ON u.id = r.received_by
+             LEFT JOIN users v ON v.id = r.recorded_by
+            WHERE r.invoice_id = ?
+            ORDER BY r.id""",
+        (invoice_id,),
+    ).fetchall()
+    handovers = db.execute(
+        """SELECT cs.receipt_number, cs.created_at, cs.amount AS submission_amount,
+                  cs.status, c.amount, c.invoice_number,
+                  u.name AS submitted_by_name, v.name AS recorded_by_name
+             FROM cash_submission_items c
+             JOIN cash_submissions cs ON cs.id = c.submission_id
+             LEFT JOIN users u ON u.id = cs.submitted_by
+             LEFT JOIN users v ON v.id = cs.recorded_by
+            WHERE c.invoice_id = ?
+            ORDER BY c.id""",
+        (invoice_id,),
+    ).fetchall()
     data = decorate_invoice(dict(inv))
     attach_handover_zone(db, [data])
     data["items"] = [dict(r) for r in items]
@@ -671,13 +692,10 @@ def get_invoice(invoice_id: int, db=Depends(get_db), user=Depends(require_roles(
         for item in data["items"]:
             item.pop("unit_cost", None)
     data["payments"] = [dict(r) for r in payments]
+    data["distributor_receipts"] = [dict(r) for r in distributor_receipts]
+    data["cash_handovers"] = [dict(r) for r in handovers]
     data.update(invoice_payment_summary(db, invoice_id))
-    data["handed_over"] = bool(
-        db.execute(
-            "SELECT 1 FROM cash_submission_items WHERE invoice_id = ? LIMIT 1",
-            (invoice_id,),
-        ).fetchone()
-    )
+    data["handed_over"] = bool(handovers)
     return data
 
 

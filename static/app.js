@@ -3409,6 +3409,8 @@ async function invoiceDetail(invoiceId) {
   const payments = inv.payments || [];
   const zoneCash = Math.max(0, Number(inv.cash_remittable || 0));
   const distributorCash = Math.max(0, Number(inv.distributor_cash || 0));
+  const distributorReceipts = inv.distributor_receipts || [];
+  const cashHandovers = inv.cash_handovers || [];
   const paymentRows = payments.map(p => `<tr>
       <td>${esc(formatAuditTime(p.received_at))}</td>
       <td>${esc(String(p.method || '').toUpperCase())}${p.reference ? ' · ' + esc(p.reference) : ''}</td>
@@ -3416,6 +3418,21 @@ async function invoiceDetail(invoiceId) {
       <td>${esc(p.note || '—')}</td>
       <td>&#8377;${Number(p.amount).toFixed(2)}</td>
     </tr>`).join('') || '<tr><td colspan="5" class="hint">No payments recorded yet.</td></tr>';
+  const receivedTotal = distributorReceipts.reduce((sum, r) => sum + Number(r.amount || 0), 0);
+  const distributorReceiptRows = distributorReceipts.map(r => `<tr>
+      <td>${esc(formatAuditTime(r.received_at))}</td>
+      <td>${esc(r.received_by_name || '—')}</td>
+      <td>${esc(r.recorded_by_name || '—')}</td>
+      <td>${esc(r.note || '—')}</td>
+      <td>&#8377;${Number(r.amount).toFixed(2)}</td>
+    </tr>`).join('');
+  const cashHandoverRows = cashHandovers.map(h => `<tr>
+      <td>${esc(h.receipt_number)}</td>
+      <td>${esc(formatAuditTime(h.created_at))}</td>
+      <td>${esc(h.submitted_by_name || '—')}</td>
+      <td>${esc(h.recorded_by_name || '—')}</td>
+      <td>&#8377;${Number(h.amount).toFixed(2)}</td>
+    </tr>`).join('');
   const hasLocation = inv.latitude != null && inv.longitude != null
     && Number.isFinite(Number(inv.latitude)) && Number.isFinite(Number(inv.longitude));
   const mapUrl = hasLocation
@@ -3434,7 +3451,12 @@ async function invoiceDetail(invoiceId) {
       <tr><th>Status</th><td><span class="badge ${esc(invoiceStatusClass(inv))}">${esc(invoiceStatusLabel(inv))}</span></td></tr>
       ${distributorCash > 0 ? `<tr><th>Due to zone</th><td>&#8377;${distributorCash.toFixed(2)} of cash collected by the distributor is still with them &middot; use Receive cash to record it</td></tr>` : ''}
       ${zoneCash > 0 ? `<tr><th>Pending to temple</th><td>&#8377;${zoneCash.toFixed(2)} of cash collected by the zone team is still with them &middot; use Hand over cash to record the deposit</td></tr>` : ''}
-      ${inv.handed_over ? '<tr><th>Cash handover</th><td>Included in a payment-in receipt</td></tr>' : ''}
+      <tr><th>Payment In</th><td>${cashHandovers.length
+        ? `Included in ${cashHandovers.length === 1 ? 'receipt' : 'receipts'} ${esc(cashHandovers.map(h => h.receipt_number).join(', '))}`
+        : 'Not handed over to the temple yet'}</td></tr>
+      <tr><th>Received from distributor</th><td>${distributorReceipts.length
+        ? `&#8377;${receivedTotal.toFixed(2)} received by the zone in ${distributorReceipts.length} receipt${distributorReceipts.length === 1 ? '' : 's'}`
+        : 'Not received by the zone yet'}</td></tr>
     </table></div>
     <p class="hint">Area details by <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>.</p>
     <h4>Items</h4>
@@ -3449,6 +3471,16 @@ async function invoiceDetail(invoiceId) {
     <div class="table-scroll"><table>
       <tr><th>When</th><th>Method</th><th>Received by</th><th>Note</th><th>Amount</th></tr>
       ${paymentRows}
+    </table></div>
+    <h4>Cash received from the distributor</h4>
+    <div class="table-scroll"><table>
+      <tr><th>When</th><th>Received by</th><th>Recorded by</th><th>Note</th><th>Amount</th></tr>
+      ${distributorReceiptRows || '<tr><td colspan="5" class="hint">The zone has not received this cash yet.</td></tr>'}
+    </table></div>
+    <h4>Payment In receipts</h4>
+    <div class="table-scroll"><table>
+      <tr><th>Receipt</th><th>When</th><th>Handed over by</th><th>Recorded by</th><th>Amount</th></tr>
+      ${cashHandoverRows || '<tr><td colspan="5" class="hint">This cash has not been handed over to the temple yet.</td></tr>'}
     </table></div>
     <div class="toolbar" style="margin-top:14px">
       ${settled ? `<button class="action" onclick="downloadInvoicePdf(${inv.id})">PDF</button>` : ''}
