@@ -2122,6 +2122,14 @@ function renderPosDistributorOptions() {
     return;
   }
   const previous = document.getElementById('posDistributor')?.value || '';
+  // A zone admin usually distributes the books themselves, so their own name
+  // is the default distributor. Choosing Walk-in is one change away when the
+  // sale really is a plain zone sale.
+  const selfId = !isSuper && state.user.role === 'zone_admin'
+    && distributors.some(user => Number(user.id) === Number(state.user.id))
+    ? String(state.user.id)
+    : '';
+  const selectedId = previous || selfId;
   const label = isSuper
     ? (isWarehouse
       ? 'Bill this godown sale to a distributor or zone leader (optional)'
@@ -2130,10 +2138,12 @@ function renderPosDistributorOptions() {
   row.hidden = false;
   row.innerHTML = `<label for="posDistributor">${label}</label>
     <select id="posDistributor" onchange="syncBillingPayer()">
-      <option value="">Walk-in customer (paid in full)</option>
-      ${distributors.map(distributor => `<option value="${distributor.id}"${String(distributor.id) === previous ? ' selected' : ''}>${esc(distributor.name)}${distributor.role === 'zone_admin' ? ' (zone leader)' : ''}</option>`).join('')}
+      <option value=""${selectedId === '' ? ' selected' : ''}>Walk-in customer (paid in full)</option>
+      ${distributors.map(distributor => `<option value="${distributor.id}"${String(distributor.id) === selectedId ? ' selected' : ''}>${esc(distributor.name)}${distributor.role === 'zone_admin' ? ' (zone leader)' : ''}</option>`).join('')}
     </select>
-    <span class="hint">Only a cash bill is due to the zone; a UPI or Razorpay payment settles it at billing. A distributor bill is not added to distributor stock.</span>`;
+    <span class="hint">${isSuper
+      ? 'Only a cash bill is due to the zone; a UPI or Razorpay payment settles it at billing. A distributor bill is not added to distributor stock.'
+      : 'Your name is selected by default, so cash bills start Due to zone. Choose Walk-in for a plain zone sale; UPI or Razorpay settles at billing.'}</span>`;
   syncBillingPayer();
 }
 
