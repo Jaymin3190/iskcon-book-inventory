@@ -5624,7 +5624,6 @@ async function reports() {
   </div>`;
 
   let locationsHtml = '';
-  let dailyHtml = '';
   if (salesSummary) {
     locationsHtml = `<div class="card report-card">
       <div class="report-card-head">
@@ -5634,16 +5633,6 @@ async function reports() {
         </div>
       </div>
       ${renderLocationBreakdown(salesSummary.locations)}
-    </div>`;
-    dailyHtml = `<div class="card report-card">
-      <div class="report-card-head">
-        <h2>Daily sales</h2>
-        <div class="report-actions">
-          <button class="action" onclick="exportDailyCsv()">Export CSV</button>
-        </div>
-      </div>
-      <p class="hint">Every date in the selected period, including quiet days.</p>
-      ${renderDailySeries(salesSummary.daily)}
     </div>`;
   }
 
@@ -5661,7 +5650,6 @@ async function reports() {
     ${salesSummaryHtml}
     ${distributorSummaryHtml}
     ${locationsHtml}
-    ${dailyHtml}
     ${zoneBooksHtml}`;
   enhanceTableFilters();
 }
@@ -5730,24 +5718,6 @@ function renderLocationBreakdown(rows) {
       <th>\u20B9${reportMoney(totals.cash_total)}</th><th>\u20B9${reportMoney(totals.upi_total)}</th>
       <th>\u20B9${reportMoney(totals.card_total)}</th><th>\u20B9${reportMoney(totals.razorpay_total)}</th>
       <th>\u20B9${reportMoney(totals.ledger_total)}</th><th>\u20B9${reportMoney(totals.total)}</th></tr>
-  </table></div>`;
-}
-
-function renderDailySeries(rows) {
-  if (!rows || !rows.length) return '<p class="hint">No days in this period.</p>';
-  const totals = rows.reduce((acc, row) => {
-    acc.invoice_count += Number(row.invoice_count || 0);
-    acc.books_sold += Number(row.books_sold || 0);
-    acc.total += Number(row.total || 0);
-    return acc;
-  }, { invoice_count: 0, books_sold: 0, total: 0 });
-  return `<div class="table-scroll report-table-scroll"><table class="sortable-table">
-    <tr><th>Date</th><th>Bills</th><th>Books sold</th><th>Total</th></tr>
-    ${rows.map(row => `<tr>
-      <td>${formatReportDate(row.date)}</td><td>${row.invoice_count}</td>
-      <td>${row.books_sold}</td><td>\u20B9${reportMoney(row.total)}</td>
-    </tr>`).join('')}
-    <tr class="report-total-row"><th>Total</th><th>${totals.invoice_count}</th><th>${totals.books_sold}</th><th>\u20B9${reportMoney(totals.total)}</th></tr>
   </table></div>`;
 }
 
@@ -5835,16 +5805,6 @@ function exportLocationsCsv() {
   ], rows);
 }
 
-function exportDailyCsv() {
-  const rows = state.salesSummary?.daily || [];
-  if (!rows.length) { toast('No daily sales to export', 'error'); return; }
-  const { from, to } = ensureReportRange();
-  downloadCsv(`daily-sales-${from}-to-${to}.csv`, [
-    ['date', 'Date'], ['invoice_count', 'Bills'], ['books_sold', 'Books sold'],
-    ['total', 'Total'],
-  ], rows);
-}
-
 function exportAllReports() {
   const summary = state.salesSummary;
   const distributorSummary = state.distributorSummary || [];
@@ -5885,11 +5845,6 @@ function exportAllReports() {
       row.location_code, row.location_name, row.invoice_count, row.books_sold,
       row.cash_total, row.upi_total, row.card_total, row.razorpay_total,
       row.ledger_total, row.total,
-    ].map(csvCell).join(',')));
-    lines.push('');
-    reportCsvHeader(lines, 'Daily sales', ['Date', 'Bills', 'Books sold', 'Total']);
-    summary.daily.forEach(row => lines.push([
-      row.date, row.invoice_count, row.books_sold, row.total,
     ].map(csvCell).join(',')));
     lines.push('');
   }
