@@ -663,12 +663,13 @@ async function pageScanStrip(onScan, placeholder = 'Scan barcode / ISBN, press E
 async function dashboard() {
   if (hasRole('distributor')) return distributorDashboard();
   const canViewZones = hasAnyRole('super_admin', 'zone_admin');
-  const [stock, sales, tf, zones, dailyZones, godownOverview] = await Promise.all([
-    api('/api/reports/stock-summary'), api('/api/reports/sales'), api('/api/reports/transfers'),
-    canViewZones ? api('/api/reports/zones') : Promise.resolve([]),
-    canViewZones ? api('/api/reports/daily-zone-sales?days=' + state.dailyZoneDays) : Promise.resolve(null),
-    hasRole('super_admin') ? api('/api/reports/godown-overview') : Promise.resolve(null),
-  ]);
+  const data = await api('/api/reports/dashboard?days=' + state.dailyZoneDays);
+  const stock = data.stock || [];
+  const sales = data.sales || [];
+  const tf = data.transfers || [];
+  const zones = data.zones || [];
+  const dailyZones = data.daily_zones || null;
+  const godownOverview = data.godown || null;
   state.zones = zones;
   const totalUnits = stock.reduce((a, s) => a + (s.direct_total_units || 0), 0);
   const warehouseUnits = stock.filter(s => s.type === 'warehouse' && s.parent_id == null)
@@ -3373,25 +3374,75 @@ async function invoiceHandover(invoiceId) {
   paymentForm(inv.zone_admin_id, inv.invoice_number);
 }
 
+const INVOICE_PAGE_SIZE = 200;
+let invoiceListState = null;
+
+function invoiceRowHtml(i, canDeleteAny) {
+  return `<tr class="clickable-row" onclick="rowOpen(event, 'invoiceDetail', ${i.id})">
+    <td>${esc(i.invoice_number)}</td><td>${esc(formatAuditTime(i.created_at))}</td><td>${esc(i.cashier_name || '—')}</td><td>${esc(i.location_name)}</td>
+    <td>${esc(i.area_name || '—')}</td>
+    <td>${esc(i.customer_name || '')}</td><td>${esc(i.razorpay_qr_code_id ? 'RAZORPAY' : i.payment_mode.toUpperCase())}</td><td><span class="badge ${esc(invoiceStatusClass(i))}">${esc(invoiceStatusLabel(i))}</span></td><td>&#8377;${Number(i.total).toFixed(2)}</td><td>&#8377;${Number(i.amount_paid || 0).toFixed(2)}</td><td>${Number(i.balance_due || 0) > 0 ? `<strong>&#8377;${Number(i.balance_due).toFixed(2)}</strong>` : '&#8377;0.00'}</td>
+    <td>${['paid', 'partial', 'unpaid'].includes(i.status) ? `<button class="action" onclick="downloadInvoicePdf(${i.id})">PDF</button>` : ''}${canHandOverCash(i) ? `<button class="action" onclick="event.stopPropagation(); invoiceHandover(${i.id})">Hand over cash</button>` : ''}${canReceiveDistributorCash(i) ? `<button class="action" onclick="event.stopPropagation(); invoiceReceiveDistributorCash(${i.id})">Receive cash</button>` : ''}${canEditInvoice(i) ? `<button class="action" onclick="invoiceEdit(${i.id})">Edit</button>` : ''}${canReceiveInvoicePayment(i) ? `<button class="action" onclick="invoiceReceivePayment(${i.id})">Collect credit</button>` : ''}${i.status === 'pending' ? `<button class="action" onclick="checkInvoicePayment(${i.id})">Check payment</button>` : ''}${(i.status !== 'pending' || hasRole('super_admin')) && (canDeleteAny || (state.user.role !== 'distributor' && i.cashier_id === state.user.id)) ? `<button class="danger" onclick="event.stopPropagation(); invoiceDelete(${i.id})">Delete</button>` : ''}</td>
+  </tr>`;
+}
+
 async function invoiceList() {
-  const rows = await api('/api/pos/invoices');
   const canDeleteAny = hasAnyRole('super_admin', 'zone_admin');
+  let rows;
+  try {
+    rows = await api(`/api/pos/invoices?limit=${INVOICE_PAGE_SIZE}&offset=0`);
+  } catch (e) {
+    toast(e.message, 'error');
+    return;
+  }
+  invoiceListState = { rows, offset: rows.length, canDeleteAny };
   openModal(`<h3>Invoice history</h3>
     ${hasAnyRole('super_admin', 'zone_admin') ? `<div class="toolbar" style="margin-top:0;margin-bottom:10px">
       <button class="primary" onclick="invoiceBulkReceiveCash()">Receive cash from distributor</button>
       <button class="action" onclick="invoiceBulkCollect()">Collect credit bills</button>
       ${hasRole('super_admin') ? `<button class="action" onclick="invoiceBulkAssignDistributor()">Assign a biller's bills</button>` : ''}
     </div>` : ''}
-    <p class="hint">Super admins see every bill. Zone admins see bills for their own zone only. Distributors see bills credited to them. &ldquo;Due to zone&rdquo; means the distributor still holds the cash &mdash; use Receive cash (or Receive cash from distributor for several bills at once) to record handing it to the zone leader. &ldquo;Pending to temple&rdquo; means the zone team holds the cash and has to deposit it &mdash; use Hand over cash (or Payments &rarr; Payment In). Once the temple has the money the bill is Settled. Credit bills are settled with Collect credit.</p>
-    <div id="invoiceHistoryTable" class="table-scroll"><table class="sortable-table">
-      <tr><th>Invoice</th><th>Date</th><th>Billed by</th><th>Location</th><th>Bill area</th><th>Customer</th><th>Payment</th><th>Status</th><th>Total</th><th>Received</th><th>Due</th><th data-sort="off">Actions</th></tr>
-      ${rows.map(i => `<tr class="clickable-row" onclick="rowOpen(event, 'invoiceDetail', ${i.id})">
-        <td>${esc(i.invoice_number)}</td><td>${esc(formatAuditTime(i.created_at))}</td><td>${esc(i.cashier_name || '—')}</td><td>${esc(i.location_name)}</td>
-        <td>${esc(i.area_name || '—')}</td>
-        <td>${esc(i.customer_name || '')}</td><td>${esc(i.razorpay_qr_code_id ? 'RAZORPAY' : i.payment_mode.toUpperCase())}</td><td><span class="badge ${esc(invoiceStatusClass(i))}">${esc(invoiceStatusLabel(i))}</span></td><td>&#8377;${Number(i.total).toFixed(2)}</td><td>&#8377;${Number(i.amount_paid || 0).toFixed(2)}</td><td>${Number(i.balance_due || 0) > 0 ? `<strong>&#8377;${Number(i.balance_due).toFixed(2)}</strong>` : '&#8377;0.00'}</td>
-        <td>${['paid', 'partial', 'unpaid'].includes(i.status) ? `<button class="action" onclick="downloadInvoicePdf(${i.id})">PDF</button>` : ''}${canHandOverCash(i) ? `<button class="action" onclick="event.stopPropagation(); invoiceHandover(${i.id})">Hand over cash</button>` : ''}${canReceiveDistributorCash(i) ? `<button class="action" onclick="event.stopPropagation(); invoiceReceiveDistributorCash(${i.id})">Receive cash</button>` : ''}${canEditInvoice(i) ? `<button class="action" onclick="invoiceEdit(${i.id})">Edit</button>` : ''}${canReceiveInvoicePayment(i) ? `<button class="action" onclick="invoiceReceivePayment(${i.id})">Collect credit</button>` : ''}${i.status === 'pending' ? `<button class="action" onclick="checkInvoicePayment(${i.id})">Check payment</button>` : ''}${(i.status !== 'pending' || hasRole('super_admin')) && (canDeleteAny || (state.user.role !== 'distributor' && i.cashier_id === state.user.id)) ? `<button class="danger" onclick="event.stopPropagation(); invoiceDelete(${i.id})">Delete</button>` : ''}</td>
-      </tr>`).join('') || '<tr><td colspan="12" class="hint">No invoices yet.</td></tr>'}
-    </table></div>`);
+    <p class="hint">Super admins see every bill. Zone admins see bills for their own zone only. Distributors see bills credited to them. &ldquo;Due to zone&rdquo; means the distributor still holds the cash &mdash; use Receive cash (or Receive cash from distributor for several bills at once) to record handing it to the zone leader. &ldquo;Pending to temple&rdquo; means the zone team holds the cash and has to deposit it &mdash; use Hand over cash (or Payments &rarr; Payment In). Once the temple has the money the bill is settled. Credit bills are settled with Collect credit.</p>
+    <div class="table-scroll"><table class="sortable-table">
+      <thead><tr><th>Invoice</th><th>Date</th><th>Billed by</th><th>Location</th><th>Bill area</th><th>Customer</th><th>Payment</th><th>Status</th><th>Total</th><th>Received</th><th>Due</th><th data-sort="off">Actions</th></tr></thead>
+      <tbody id="invoiceHistoryBody">${rows.map(i => invoiceRowHtml(i, canDeleteAny)).join('') || '<tr><td colspan="12" class="hint">No invoices yet.</td></tr>'}</tbody>
+    </table></div>
+    <div class="toolbar" style="margin-top:12px">
+      <button class="action" id="invoiceLoadMore" onclick="invoiceLoadMore()"${rows.length < INVOICE_PAGE_SIZE ? ' hidden' : ''}>Load older bills</button>
+    </div>`);
+}
+
+async function invoiceLoadMore() {
+  const s = invoiceListState;
+  const button = document.getElementById('invoiceLoadMore');
+  const body = document.getElementById('invoiceHistoryBody');
+  if (!s || !button || !body) return;
+  const oldCount = s.rows.length;
+  button.disabled = true;
+  button.textContent = 'Loading…';
+  try {
+    const next = await api(`/api/pos/invoices?limit=${INVOICE_PAGE_SIZE}&offset=${s.offset}`);
+    if (!next.length) {
+      button.hidden = true;
+      return;
+    }
+    body.querySelectorAll('td.hint').forEach(cell => cell.closest('tr')?.remove());
+    body.insertAdjacentHTML('beforeend', next.map(i => invoiceRowHtml(i, s.canDeleteAny)).join(''));
+    s.rows = s.rows.concat(next);
+    s.offset += next.length;
+    button.hidden = next.length < INVOICE_PAGE_SIZE;
+    const table = body.closest('table');
+    if (table) {
+      applyTableFilter(table);
+      table._tablePaginationPage = Math.floor(oldCount / TABLE_PAGE_SIZE) + 1;
+      updateTablePagination(table);
+    }
+  } catch (e) {
+    toast(e.message, 'error');
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Load older bills';
+  }
 }
 
 async function invoiceDetail(invoiceId) {
@@ -3664,7 +3715,7 @@ function invoiceBulkTotals() {
 
 async function invoiceBulkCollect() {
   let rows;
-  try { rows = await api('/api/pos/invoices'); }
+  try { rows = await api('/api/pos/invoices?limit=0'); }
   catch (e) { toast(e.message, 'error'); return; }
   const invoices = rows.filter(inv => canReceiveInvoicePayment(inv) && invoiceBulkKey(inv) != null);
   if (!invoices.length) {
@@ -3859,7 +3910,7 @@ function invoiceBulkCashTotals() {
 
 async function invoiceBulkReceiveCash() {
   let rows;
-  try { rows = await api('/api/pos/invoices'); }
+  try { rows = await api('/api/pos/invoices?limit=0'); }
   catch (e) { toast(e.message, 'error'); return; }
   const invoices = rows.filter(inv => canReceiveDistributorCash(inv) && invoiceBulkKey(inv) != null);
   if (!invoices.length) {
@@ -4038,7 +4089,7 @@ async function invoiceBulkAssignDistributor() {
   let rows, users, locations;
   try {
     [rows, users, locations] = await Promise.all([
-      api('/api/pos/invoices'),
+      api('/api/pos/invoices?limit=0'),
       api('/api/users'),
       api('/api/locations'),
     ]);

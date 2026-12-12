@@ -82,5 +82,29 @@ class DistributorCashReceiptNumberUpgradeTests(unittest.TestCase):
         )
 
 
+    def test_report_indexes_are_created(self):
+        database.init_db()
+
+        conn = sqlite3.connect(self.db_path)
+        self.addCleanup(conn.close)
+        indexes = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
+        }
+        for name in (
+            "idx_invoice_items_invoice",
+            "idx_invoice_items_book",
+            "idx_invoices_location_status",
+            "idx_invoices_profile_status_created",
+            "idx_cash_submission_items_invoice",
+            "idx_stock_location",
+            "idx_stock_movements_location",
+            "idx_transfer_items_transfer",
+            "idx_purchase_items_purchase",
+            "idx_audit_logs_created",
+        ):
+            self.assertIn(name, indexes)
+
+
 if __name__ == "__main__":
     unittest.main()

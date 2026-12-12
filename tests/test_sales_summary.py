@@ -5,7 +5,12 @@ from fastapi import HTTPException
 
 from app.auth import require_roles
 from app.database import SCHEMA
-from app.routers.reports import distributor_summary_report, sales_summary_report
+from app.routers import pos
+from app.routers.reports import (
+    dashboard_report,
+    distributor_summary_report,
+    sales_summary_report,
+)
 
 
 class SalesSummaryTests(unittest.TestCase):
@@ -169,6 +174,41 @@ class SalesSummaryTests(unittest.TestCase):
         self.assertEqual(result[0]["books_sold"], 6)
         self.assertEqual(result[0]["total_sales"], 1000)
         self.assertEqual(result[0]["online_total"], 800)
+
+    def test_dashboard_report_returns_every_panel_in_one_call(self):
+        data = dashboard_report(days=7, db=self.db, user=self.super_admin)
+
+        self.assertEqual(
+            set(data), {"stock", "sales", "transfers", "zones", "daily_zones", "godown"}
+        )
+        self.assertTrue(data["stock"])
+        self.assertTrue(data["sales"])
+        self.assertTrue(data["zones"])
+        self.assertIsNotNone(data["daily_zones"])
+        self.assertIsNotNone(data["godown"])
+
+        # A temple user gets the shared panels but no zone or godown detail.
+        temple = dashboard_report(days=7, db=self.db, user=self.temple)
+        self.assertEqual(temple["zones"], [])
+        self.assertIsNone(temple["daily_zones"])
+        self.assertIsNone(temple["godown"])
+
+    def test_invoice_list_is_limited_and_paged_newest_first(self):
+        first = pos.list_invoices(limit=2, offset=0, db=self.db, user=self.super_admin)
+        second = pos.list_invoices(limit=2, offset=2, db=self.db, user=self.super_admin)
+
+        self.assertEqual(len(first), 2)
+        self.assertEqual(len(second), 2)
+        self.assertFalse({row["id"] for row in first} & {row["id"] for row in second})
+        self.assertGreater(first[0]["id"], first[1]["id"])
+
+    def test_invoice_list_limit_zero_returns_every_bill_for_bulk_actions(self):
+        total = self.db.execute("SELECT COUNT(*) FROM invoices").fetchone()[0]
+        everything = pos.list_invoices(limit=0, db=self.db, user=self.super_admin)
+        capped = pos.list_invoices(limit=1000, db=self.db, user=self.super_admin)
+
+        self.assertEqual(len(everything), total)
+        self.assertEqual(len(capped), total)
 
     def test_sales_summary_includes_previous_period_totals(self):
         result = sales_summary_report(

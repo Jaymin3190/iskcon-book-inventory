@@ -277,7 +277,14 @@ class InvoiceBulkDistributorIn(BaseModel):
 
 
 @router.get("/invoices")
-def list_invoices(db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin", "distributor", "temple"))):
+def list_invoices(limit: int = 200, offset: int = 0, db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin", "distributor", "temple"))):
+    # The history screen pages through 200 at a time. Bulk actions ("Receive
+    # cash", "Collect credit", "Assign bills") must see every open bill, so they
+    # pass limit=0 for the whole list instead.
+    limit = int(limit)
+    if limit > 0:
+        limit = min(limit, 500)
+    offset = max(0, int(offset or 0))
     ids = invoice_location_ids(db, user)
     placeholders = ",".join("?" * len(ids))
     sql = f"""SELECT i.*, l.code AS location_code, l.name AS location_name,
@@ -297,6 +304,9 @@ def list_invoices(db=Depends(get_db), user=Depends(require_roles("super_admin", 
         sql += " AND (i.cashier_id = ? OR i.distributor_id = ?)"
         params.extend([user["id"], user["id"]])
     sql += " ORDER BY i.id DESC"
+    if limit > 0:
+        sql += " LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
     rows = [decorate_invoice(dict(r)) for r in db.execute(sql, params).fetchall()]
     return attach_handover_zone(db, rows)
 

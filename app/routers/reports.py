@@ -1633,6 +1633,31 @@ class AuditFilter(BaseModel):
     limit: int = 100
 
 
+@router.get("/api/reports/dashboard")
+def dashboard_report(days: int = 14, db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin", "temple"))):
+    """Everything the dashboard shows, in one request.
+
+    The six dashboard panels used to be six separate calls, each paying auth
+    and connection setup. They read the same database in the same request now,
+    with the same role checks as the individual endpoints.
+    """
+    days = max(1, min(int(days or 14), 90))
+    data = {
+        "stock": stock_summary(db=db, user=user),
+        "sales": sales_report(db=db, user=user),
+        "transfers": transfers_report(db=db, user=user),
+        "zones": [],
+        "daily_zones": None,
+        "godown": None,
+    }
+    if has_role(user, "super_admin") or has_role(user, "zone_admin"):
+        data["zones"] = zone_overview(db=db, user=user)
+        data["daily_zones"] = daily_zone_sales(days=days, db=db, user=user)
+    if has_role(user, "super_admin"):
+        data["godown"] = godown_overview(db=db, user=user)
+    return data
+
+
 def _audit_scope(user):
     if has_role(user, "zone_admin"):
         return "(a.action = 'LOGIN' OR a.username = ? OR a.user_id = ?)", [user["username"], user["id"]]

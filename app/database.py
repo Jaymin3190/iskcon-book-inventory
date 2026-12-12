@@ -7,7 +7,7 @@ from .services.profile import PROFILES, PROFILE_TABLES
 
 # Bump this whenever a migration rewrites existing data. A database that is
 # older than this version is backed up before the migration runs.
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 BACKUP_KEEP = 5
 
 SCHEMA = """
@@ -617,6 +617,42 @@ def _migrate_distributor_cash_receipt_numbers(conn):
     )
 
 
+def _migrate_report_indexes(conn):
+    """Index the columns every report and invoice list filters or joins on.
+
+    SQLite only had the primary keys and a few single-column indexes, so
+    filtering invoices by location and status or joining invoice items by
+    invoice scanned whole tables. These are additive and safe to rerun.
+    """
+    for statement in (
+        "CREATE INDEX IF NOT EXISTS idx_invoices_location_status "
+        "ON invoices(location_id, status)",
+        "CREATE INDEX IF NOT EXISTS idx_invoices_profile_status_created "
+        "ON invoices(profile, status, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_invoices_cashier "
+        "ON invoices(cashier_id)",
+        "CREATE INDEX IF NOT EXISTS idx_invoice_items_invoice "
+        "ON invoice_items(invoice_id)",
+        "CREATE INDEX IF NOT EXISTS idx_invoice_items_book "
+        "ON invoice_items(book_id)",
+        "CREATE INDEX IF NOT EXISTS idx_cash_submission_items_invoice "
+        "ON cash_submission_items(invoice_id)",
+        "CREATE INDEX IF NOT EXISTS idx_stock_location "
+        "ON stock(location_id)",
+        "CREATE INDEX IF NOT EXISTS idx_stock_movements_location "
+        "ON stock_movements(location_id, change_type)",
+        "CREATE INDEX IF NOT EXISTS idx_transfer_items_transfer "
+        "ON transfer_items(transfer_id)",
+        "CREATE INDEX IF NOT EXISTS idx_purchase_items_purchase "
+        "ON purchase_items(purchase_id)",
+        "CREATE INDEX IF NOT EXISTS idx_bank_deposit_items_deposit "
+        "ON bank_cash_deposit_items(deposit_id)",
+        "CREATE INDEX IF NOT EXISTS idx_audit_logs_created "
+        "ON audit_logs(created_at)",
+    ):
+        conn.execute(statement)
+
+
 def _has_unique_column_index(conn, table: str, column: str) -> bool:
     for index in conn.execute(f"PRAGMA index_list({table})").fetchall():
         # PRAGMA index_list: seq, name, unique, origin, partial
@@ -917,6 +953,7 @@ def init_db():
     _migrate_transfer_numbers(conn)
     _migrate_book_profiles(conn)
     _migrate_profile_scoping(conn)
+    _migrate_report_indexes(conn)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()
     conn.close()
