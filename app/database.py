@@ -7,7 +7,7 @@ from .services.profile import PROFILES, PROFILE_TABLES
 
 # Bump this whenever a migration rewrites existing data. A database that is
 # older than this version is backed up before the migration runs.
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 BACKUP_KEEP = 5
 
 SCHEMA = """
@@ -98,6 +98,7 @@ CREATE TABLE IF NOT EXISTS returns (
     return_number TEXT NOT NULL UNIQUE,
     location_id INTEGER NOT NULL REFERENCES locations(id),
     credit_location_id INTEGER REFERENCES locations(id),
+    exchange_location_id INTEGER REFERENCES locations(id),
     reason TEXT,
     status TEXT NOT NULL DEFAULT 'recorded',
     created_by INTEGER REFERENCES users(id),
@@ -111,8 +112,11 @@ CREATE TABLE IF NOT EXISTS return_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     return_id INTEGER NOT NULL REFERENCES returns(id),
     book_id INTEGER NOT NULL REFERENCES books(id),
-    qty INTEGER NOT NULL
+    qty INTEGER NOT NULL,
+    direction TEXT NOT NULL DEFAULT 'out'
 );
+
+CREATE INDEX IF NOT EXISTS idx_return_items_return ON return_items(return_id);
 
 CREATE TABLE IF NOT EXISTS damaged (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -617,6 +621,30 @@ def _migrate_distributor_cash_receipt_numbers(conn):
     )
 
 
+def _migrate_return_exchange(conn):
+    """Let a return carry books the zone takes in exchange.
+
+    A zone that hands back unsold titles often wants different titles at the
+    same time. The return keeps its own lines (direction 'out') and gains the
+    replacement lines ('in'), with the location those come from recorded on the
+    return itself. Existing returns are all plain returns, so the defaults keep
+    their numbers and units unchanged.
+    """
+    return_columns = {row[1] for row in conn.execute("PRAGMA table_info(returns)")}
+    if "exchange_location_id" not in return_columns:
+        conn.execute(
+            "ALTER TABLE returns ADD COLUMN exchange_location_id INTEGER REFERENCES locations(id)"
+        )
+    item_columns = {row[1] for row in conn.execute("PRAGMA table_info(return_items)")}
+    if "direction" not in item_columns:
+        conn.execute(
+            "ALTER TABLE return_items ADD COLUMN direction TEXT NOT NULL DEFAULT 'out'"
+        )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_return_items_return ON return_items(return_id)"
+    )
+
+
 def _migrate_report_indexes(conn):
     """Index the columns every report and invoice list filters or joins on.
 
@@ -953,6 +981,7 @@ def init_db():
     _migrate_transfer_numbers(conn)
     _migrate_book_profiles(conn)
     _migrate_profile_scoping(conn)
+    _migrate_return_exchange(conn)
     _migrate_report_indexes(conn)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()

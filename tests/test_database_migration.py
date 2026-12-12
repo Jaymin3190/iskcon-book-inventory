@@ -105,6 +105,61 @@ class DistributorCashReceiptNumberUpgradeTests(unittest.TestCase):
         ):
             self.assertIn(name, indexes)
 
+    def test_old_returns_gain_exchange_columns_without_changing_their_units(self):
+        conn = sqlite3.connect(self.db_path)
+        conn.executescript(
+            """
+            CREATE TABLE returns (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                return_number TEXT NOT NULL UNIQUE,
+                location_id INTEGER NOT NULL,
+                credit_location_id INTEGER,
+                reason TEXT,
+                status TEXT NOT NULL DEFAULT 'recorded',
+                created_by INTEGER,
+                processed_by INTEGER,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                processed_at TEXT,
+                profile TEXT NOT NULL DEFAULT 'marathon'
+            );
+            CREATE TABLE return_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                return_id INTEGER NOT NULL,
+                book_id INTEGER NOT NULL,
+                qty INTEGER NOT NULL
+            );
+            INSERT INTO returns (return_number, location_id) VALUES ('RET-old', 1);
+            INSERT INTO return_items (return_id, book_id, qty) VALUES (1, 1, 3);
+            PRAGMA user_version = 7;
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        database.init_db()
+
+        conn = sqlite3.connect(self.db_path)
+        self.addCleanup(conn.close)
+        self.assertIn(
+            "exchange_location_id",
+            [row[1] for row in conn.execute("PRAGMA table_info(returns)")],
+        )
+        self.assertIn(
+            "direction",
+            [row[1] for row in conn.execute("PRAGMA table_info(return_items)")],
+        )
+        self.assertEqual(
+            conn.execute(
+                "SELECT direction, qty FROM return_items WHERE return_id = 1"
+            ).fetchone(),
+            ("out", 3),
+        )
+        self.assertIsNone(
+            conn.execute(
+                "SELECT exchange_location_id FROM returns WHERE id = 1"
+            ).fetchone()[0]
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

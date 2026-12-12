@@ -5,7 +5,7 @@ from html import escape
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ..auth import require_roles
 from ..database import get_db
@@ -740,16 +740,25 @@ class ReturnIn(BaseModel):
     location_id: int
     reason: Optional[str] = None
     items: list[ReturnItemIn]
+    # An exchange also brings books in: they leave exchange_location_id (the
+    # zone's godown or parent warehouse) and reach the zone when it is processed.
+    exchange_location_id: Optional[int] = None
+    exchange_items: list[ReturnItemIn] = Field(default_factory=list)
 
 
 @router.get("/returns")
 def list_returns(db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin", "temple"))):
     ids = location_ids(db, user)
     sql = """SELECT r.*, l.code AS location_code, l.name AS location_name,
+                    cl.name AS exchange_location_name,
                     (SELECT COUNT(*) FROM return_items WHERE return_id = r.id) AS item_count,
-                    (SELECT COALESCE(SUM(qty),0) FROM return_items WHERE return_id = r.id) AS units
+                    (SELECT COALESCE(SUM(qty),0) FROM return_items
+                      WHERE return_id = r.id AND direction = 'out') AS units,
+                    (SELECT COALESCE(SUM(qty),0) FROM return_items
+                      WHERE return_id = r.id AND direction = 'in') AS exchange_units
              FROM returns r
              JOIN locations l ON l.id = r.location_id
+             LEFT JOIN locations cl ON cl.id = r.exchange_location_id
              WHERE r.location_id IN ({}) AND r.profile = ?
              ORDER BY r.id DESC""".format(",".join("?" * len(ids)))
     return [dict(r) for r in db.execute(sql, list(ids) + [get_active_profile(db)]).fetchall()]
@@ -760,10 +769,12 @@ def get_return(return_id: int, db=Depends(get_db), user=Depends(require_roles("s
     r = db.execute(
         """SELECT r.*, l.code AS location_code, l.name AS location_name,
                   cl.name AS credit_location_name,
+                  el.name AS exchange_location_name,
                   cu.username AS created_by_name, pu.username AS processed_by_name
            FROM returns r
            JOIN locations l ON l.id = r.location_id
            LEFT JOIN locations cl ON cl.id = r.credit_location_id
+           LEFT JOIN locations el ON el.id = r.exchange_location_id
            LEFT JOIN users cu ON cu.id = r.created_by
            LEFT JOIN users pu ON pu.id = r.processed_by
            WHERE r.id = ? AND r.profile = ?""",
@@ -774,13 +785,18 @@ def get_return(return_id: int, db=Depends(get_db), user=Depends(require_roles("s
     if r["location_id"] not in location_ids(db, user):
         raise HTTPException(403, "Forbidden")
     items = db.execute(
-        """SELECT ri.qty, b.title, b.barcode, b.price
+        """SELECT ri.qty, ri.direction, b.title, b.barcode, b.price
            FROM return_items ri JOIN books b ON b.id = ri.book_id
-           WHERE ri.return_id = ?""",
+           WHERE ri.return_id = ?
+           ORDER BY ri.id""",
         (return_id,),
     ).fetchall()
     data = dict(r)
-    data["items"] = [dict(item) for item in items]
+    data["items"] = [dict(item) for item in items if item["direction"] != "in"]
+    data["exchange_items"] = [dict(item) for item in items if item["direction"] == "in"]
+    data["returned_value"] = sum(i["qty"] * i["price"] for i in data["items"])
+    data["exchange_value"] = sum(i["qty"] * i["price"] for i in data["exchange_items"])
+    data["value_difference"] = data["returned_value"] - data["exchange_value"]
     return data
 
 
@@ -790,37 +806,82 @@ def create_return(data: ReturnIn, db=Depends(get_db), user=Depends(require_roles
         raise HTTPException(400, "At least one item is required")
     if data.location_id not in location_ids(db, user):
         raise HTTPException(403, "Forbidden")
+    exchange_items = data.exchange_items or []
+    if bool(data.exchange_location_id) != bool(exchange_items):
+        raise HTTPException(
+            400, "An exchange needs both the location the books come from and the books taken"
+        )
+    if exchange_items:
+        if user["role"] not in ("super_admin", "zone_admin"):
+            raise HTTPException(403, "Only a super admin or zone admin can record an exchange")
+        if data.exchange_location_id not in location_ids(db, user):
+            raise HTTPException(403, "Forbidden")
+        if data.exchange_location_id == data.location_id:
+            raise HTTPException(400, "Exchange books must come from a different location")
+    profile = get_active_profile(db)
     shortages = []
     for it in data.items:
         book = db.execute(
             "SELECT title FROM books WHERE id = ? AND profile = ?",
-            (it.book_id, get_active_profile(db)),
+            (it.book_id, profile),
         ).fetchone()
         if not book:
             raise HTTPException(404, f"Book not found: {it.book_id}")
         if not check_available(db, it.book_id, data.location_id, it.qty):
             shortages.append(f"{book['title']} (need {it.qty})")
+    for it in exchange_items:
+        book = db.execute(
+            "SELECT title FROM books WHERE id = ? AND profile = ?",
+            (it.book_id, profile),
+        ).fetchone()
+        if not book:
+            raise HTTPException(404, f"Book not found: {it.book_id}")
+        if not check_available(db, it.book_id, data.exchange_location_id, it.qty):
+            shortages.append(f"{book['title']} (need {it.qty} in exchange)")
     if shortages:
         raise HTTPException(400, "Insufficient stock to return: " + ", ".join(shortages))
-    num = f"RET-{now_ist().strftime('%Y%m%d%H%M%S')}-{uuid4().hex[:12].upper()}"
+    prefix = "EXC" if exchange_items else "RET"
+    num = f"{prefix}-{now_ist().strftime('%Y%m%d%H%M%S')}-{uuid4().hex[:12].upper()}"
     cur = db.execute(
-        "INSERT INTO returns (return_number, location_id, reason, created_by) VALUES (?,?,?,?)",
-        (num, data.location_id, data.reason, user["id"]),
+        """INSERT INTO returns (return_number, location_id, reason, created_by, exchange_location_id)
+           VALUES (?,?,?,?,?)""",
+        (num, data.location_id, data.reason, user["id"], data.exchange_location_id),
     )
     rid = cur.lastrowid
     for it in data.items:
         db.execute(
-            "INSERT INTO return_items (return_id, book_id, qty) VALUES (?,?,?)",
+            "INSERT INTO return_items (return_id, book_id, qty, direction) VALUES (?,?,?,'out')",
             (rid, it.book_id, it.qty),
         )
         move_stock(db, it.book_id, data.location_id, -it.qty, "RETURN_OUT", "returns", rid, user["id"], num)
+    for it in exchange_items:
+        db.execute(
+            "INSERT INTO return_items (return_id, book_id, qty, direction) VALUES (?,?,?,'in')",
+            (rid, it.book_id, it.qty),
+        )
+        move_stock(
+            db,
+            it.book_id,
+            data.exchange_location_id,
+            -it.qty,
+            "EXCHANGE_OUT",
+            "returns",
+            rid,
+            user["id"],
+            num,
+        )
     db.commit()
     log_audit(db, user["id"], "RETURN_CREATE", "returns", rid, num, user["username"])
-    return {"id": rid, "return_number": num, "status": "recorded"}
+    return {
+        "id": rid,
+        "return_number": num,
+        "status": "recorded",
+        "exchange": bool(exchange_items),
+    }
 
 
 @router.patch("/returns/{return_id}/process")
-def process_return(return_id: int, credit_location_id: int, db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin"))):
+def process_return(return_id: int, credit_location_id: int = None, db=Depends(get_db), user=Depends(require_roles("super_admin", "zone_admin"))):
     r = db.execute(
         "SELECT * FROM returns WHERE id = ? AND profile = ?",
         (return_id, get_active_profile(db)),
@@ -829,11 +890,34 @@ def process_return(return_id: int, credit_location_id: int, db=Depends(get_db), 
         raise HTTPException(404, "Return not found")
     if r["status"] != "recorded":
         raise HTTPException(400, "Return already processed")
+    is_exchange = bool(r["exchange_location_id"])
+    if is_exchange:
+        # The books being exchanged were taken from one location, so they go
+        # back there and the replacement books travel from there to the zone.
+        credit_location_id = r["exchange_location_id"]
+    elif credit_location_id is None:
+        raise HTTPException(400, "Choose the location the returned books are credited to")
     if credit_location_id not in location_ids(db, user):
         raise HTTPException(403, "Forbidden")
     items = db.execute("SELECT * FROM return_items WHERE return_id = ?", (return_id,)).fetchall()
     for it in items:
-        move_stock(db, it["book_id"], credit_location_id, it["qty"], "RETURN_IN", "returns", return_id, user["id"], r["return_number"])
+        if it["direction"] == "in":
+            target = r["location_id"]
+            change_type = "EXCHANGE_IN"
+        else:
+            target = credit_location_id
+            change_type = "RETURN_IN"
+        move_stock(
+            db,
+            it["book_id"],
+            target,
+            it["qty"],
+            change_type,
+            "returns",
+            return_id,
+            user["id"],
+            r["return_number"],
+        )
     db.execute(
         "UPDATE returns SET status = 'processed', credit_location_id = ?, processed_by = ?, processed_at = datetime('now') WHERE id = ?",
         (credit_location_id, user["id"], return_id),
@@ -857,12 +941,20 @@ def delete_return(return_id: int, db=Depends(get_db), user=Depends(require_roles
         raise HTTPException(403, "Forbidden")
     items = db.execute("SELECT * FROM return_items WHERE return_id = ?", (return_id,)).fetchall()
     for item in items:
+        if item["direction"] == "in":
+            location_id = r["exchange_location_id"]
+            change_type = "EXCHANGE_REVERSED"
+        else:
+            location_id = r["location_id"]
+            change_type = "RETURN_REVERSED"
+        if not location_id:
+            continue
         move_stock(
             db,
             item["book_id"],
-            r["location_id"],
+            location_id,
             item["qty"],
-            "RETURN_REVERSED",
+            change_type,
             "returns",
             return_id,
             user["id"],

@@ -601,6 +601,13 @@ tr.hl td { background: #fff3cd !important; }
 .hint { color: #8a6d3b; font-size: 12px; margin-bottom: 10px; }
 td .action, td .danger { margin-bottom: 2px; }
 
+/* Exchange form: the two book lists sit side by side on wide screens. */
+.ex-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 10px 0; }
+.ex-columns h4 { margin-bottom: 8px; }
+@media (max-width: 700px) {
+  .ex-columns { grid-template-columns: 1fr; gap: 6px; }
+}
+
 @media (max-width: 960px) {
   .sidebar {
     width: min(86vw, 300px); z-index: 60;

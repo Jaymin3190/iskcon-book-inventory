@@ -1685,16 +1685,19 @@ async function renderReturns() {
     <div class="card">
       <div class="toolbar">
         <button class="primary" onclick="returnForm()">+ Record return</button>
+        ${canProc ? `<button class="primary" onclick="exchangeForm()">+ Exchange books</button>` : ''}
         <button class="primary" onclick="damagedForm()">Write off damaged</button>
       </div>
       <h2>Returns</h2>
+      <p class="hint">A return comes back from a location and is credited when processed. An exchange hands books back and takes other titles in the same document, so the books out and books in are settled together.</p>
       <table>
-        <tr><th>Return #</th><th>Location</th><th>Reason</th><th>Units</th><th>Status</th><th>Actions</th></tr>
+        <tr><th>Return #</th><th>Location</th><th>Reason</th><th>Books out</th><th>Books in</th><th>Status</th><th>Actions</th></tr>
         ${rows.map(r => `<tr class="clickable-row" onclick="rowOpen(event, 'returnDetail', ${r.id})">
           <td>${esc(r.return_number)}</td><td>${esc(r.location_name)}</td><td>${esc(r.reason || '')}</td><td>${r.units}</td>
+          <td>${Number(r.exchange_units || 0) ? `${r.exchange_units} <span class="cart-book-barcode">from ${esc(r.exchange_location_name || '—')}</span>` : '&mdash;'}</td>
           <td><span class="badge ${esc(r.status)}">${esc(r.status)}</span></td>
           <td>${(r.status === 'recorded' && canProc) ? `<button class="action" onclick="processReturn(${r.id})">Process</button><button class="danger" onclick="rDelete(${r.id})">Delete</button>` : '&mdash;'}</td>
-        </tr>`).join('') || '<tr><td colspan="6" class="hint">No returns recorded.</td></tr>'}
+        </tr>`).join('') || '<tr><td colspan="7" class="hint">No returns recorded.</td></tr>'}
       </table>
     </div>
     <div class="card"><h2>Damaged write-offs</h2>
@@ -1708,18 +1711,29 @@ async function returnDetail(returnId) {
   let r;
   try { r = await api('/api/stock/returns/' + returnId); }
   catch (e) { toast(e.message, 'error'); return; }
-  openModal(`<h3>Return ${esc(r.return_number)} — <span class="badge ${esc(r.status)}">${esc(r.status)}</span></h3>
+  const money = v => `&#8377;${Number(v || 0).toFixed(2)}`;
+  const exchange = (r.exchange_items || []).length > 0;
+  const difference = Number(r.value_difference || 0);
+  const itemTable = (items, emptyText) => `<div class="table-scroll"><table>
+      <tr><th>Title</th><th>Barcode</th><th>Qty</th><th>Price</th><th>Value</th></tr>
+      ${items.map(i => `<tr><td>${esc(i.title)}</td><td>${esc(i.barcode)}</td><td>${i.qty}</td><td>&#8377;${i.price}</td><td>${money(i.qty * i.price)}</td></tr>`).join('') || `<tr><td colspan="5" class="hint">${emptyText}</td></tr>`}
+    </table></div>`;
+  openModal(`<h3>${exchange ? 'Exchange' : 'Return'} ${esc(r.return_number)} — <span class="badge ${esc(r.status)}">${esc(r.status)}</span></h3>
     <p class="hint">Recorded ${esc(formatAuditTime(r.created_at))}${r.created_by_name ? ' by ' + esc(r.created_by_name) : ''}${r.processed_at ? ' · Processed ' + esc(formatAuditTime(r.processed_at)) + (r.processed_by_name ? ' by ' + esc(r.processed_by_name) : '') : ''}</p>
     <div class="table-scroll"><table>
       <tr><th>Location</th><td>${esc(r.location_name)}</td></tr>
+      ${exchange ? `<tr><th>Exchange with</th><td>${esc(r.exchange_location_name || '—')}</td></tr>` : ''}
       <tr><th>Credited to</th><td>${esc(r.credit_location_name || '—')}</td></tr>
       <tr><th>Reason</th><td>${esc(r.reason || '—')}</td></tr>
     </table></div>
-    <h4>Books</h4>
-    <div class="table-scroll"><table>
-      <tr><th>Title</th><th>Barcode</th><th>Qty</th><th>Price</th></tr>
-      ${r.items.map(i => `<tr><td>${esc(i.title)}</td><td>${esc(i.barcode)}</td><td>${i.qty}</td><td>&#8377;${i.price}</td></tr>`).join('') || '<tr><td colspan="4" class="hint">No items.</td></tr>'}
-    </table></div>
+    <h4>Books returned</h4>
+    ${itemTable(r.items, 'No items.')}
+    <p class="hint">Returned value ${money(r.returned_value)}</p>
+    ${exchange ? `<h4>Books taken in exchange</h4>
+      ${itemTable(r.exchange_items, 'No exchange items.')}
+      <p class="hint">Exchange value ${money(r.exchange_value)} ·
+        ${difference === 0 ? 'Even exchange' : difference > 0 ? `Zone is owed ${money(difference)} in value` : `Zone owes ${money(-difference)} in value`}.
+        Only the stock moves; no money is recorded against this document.</p>` : ''}
     <div class="toolbar" style="margin-top:14px"><button class="action" onclick="closeModal()">Close</button></div>`);
 }
 
@@ -1775,6 +1789,91 @@ function rtSet(i, key, val) { rtItems[i][key] = Number(val); }
 function rtAddRow() { rtItems.push({ book_id: '', qty: 1 }); rtRenderRows(); }
 function rtDel(i) { rtItems.splice(i, 1); rtRenderRows(); }
 
+let exState = null;
+
+async function exchangeForm() {
+  exState = { out: [{ book_id: '', qty: 1 }], in: [{ book_id: '', qty: 1 }], books: [] };
+  const [locs, books] = await Promise.all([api('/api/locations'), api('/api/books')]);
+  state.books = books;
+  exState.books = books;
+  const zoneDefault = locs.find(l => l.type === 'zone') || locs[0];
+  const sourceDefault = locs.find(l => l.type === 'warehouse') || locs[0];
+  openModal(`<h3>Exchange books</h3>
+    <p class="hint">The zone hands back the books on the left and takes the books on the right in one document. Both locations lose their books now; processing finishes the swap. Only stock moves — no money is recorded.</p>
+    <div class="form-row"><label>Zone / location returning books</label>
+      <select id="exLocFrom">${locs.map(l => `<option value="${l.id}"${l.id === zoneDefault?.id ? ' selected' : ''}>${esc(l.name)}</option>`).join('')}</select></div>
+    <div class="form-row"><label>Books come from</label>
+      <select id="exLocSource">${locs.map(l => `<option value="${l.id}"${l.id === sourceDefault?.id ? ' selected' : ''}>${esc(l.name)}</option>`).join('')}</select></div>
+    <div class="form-row"><label>Reason</label><input id="exReason" placeholder="e.g. Unsold titles exchanged for new stock"></div>
+    <div class="ex-columns">
+      <div><h4>Books returned</h4><div id="exOutRows"></div>
+        <button class="action" onclick="exAddRow('out')">+ Add book</button></div>
+      <div><h4>Books taken in exchange</h4><div id="exInRows"></div>
+        <button class="action" onclick="exAddRow('in')">+ Add book</button></div>
+    </div>
+    <p class="hint" id="exValueHint"></p>
+    <br><button class="primary" onclick="exSubmit()">Record exchange</button>`);
+  exRender();
+}
+
+function exRowHtml(kind, it, i) {
+  const books = exState?.books || [];
+  return `<div class="cart-item" style="margin-bottom:8px">
+    <select style="flex:1" onchange="exSet('${kind}',${i},'book_id',this.value)">
+      <option value="">Select book</option>
+      ${books.map(b => `<option value="${b.id}" ${String(b.id) === String(it.book_id) ? 'selected' : ''}>${esc(b.title)} (${esc(b.barcode)})</option>`).join('')}
+    </select>
+    <input type="number" min="1" value="${it.qty}" style="width:70px" onchange="exSet('${kind}',${i},'qty',this.value)">
+    <button class="danger" onclick="exDel('${kind}',${i})">x</button>
+  </div>`;
+}
+
+function exRender() {
+  if (!exState) return;
+  document.getElementById('exOutRows').innerHTML = exState.out.map((it, i) => exRowHtml('out', it, i)).join('');
+  document.getElementById('exInRows').innerHTML = exState.in.map((it, i) => exRowHtml('in', it, i)).join('');
+  const value = items => items.reduce((sum, it) => {
+    const book = exState.books.find(b => String(b.id) === String(it.book_id));
+    return sum + (book ? Number(book.price || 0) * Number(it.qty || 0) : 0);
+  }, 0);
+  const returned = value(exState.out);
+  const taken = value(exState.in);
+  const difference = returned - taken;
+  const money = v => `&#8377;${Number(v).toFixed(2)}`;
+  document.getElementById('exValueHint').innerHTML =
+    `Returned ${money(returned)} · Taken ${money(taken)} · ` +
+    (difference === 0 ? 'Even exchange.' : difference > 0 ? `Zone is owed ${money(difference)} in value.` : `Zone owes ${money(-difference)} in value.`);
+}
+
+function exSet(kind, i, key, val) {
+  if (!exState) return;
+  exState[kind][i][key] = key === 'qty' ? Math.max(1, Number(val) || 1) : val;
+  exRender();
+}
+function exAddRow(kind) { exState[kind].push({ book_id: '', qty: 1 }); exRender(); }
+function exDel(kind, i) { exState[kind].splice(i, 1); if (!exState[kind].length) exState[kind].push({ book_id: '', qty: 1 }); exRender(); }
+
+async function exSubmit() {
+  if (!exState) return;
+  const out = exState.out.filter(i => i.book_id).map(i => ({ book_id: Number(i.book_id), qty: Number(i.qty) }));
+  const inn = exState.in.filter(i => i.book_id).map(i => ({ book_id: Number(i.book_id), qty: Number(i.qty) }));
+  if (!out.length) { toast('Add at least one book the zone returns', 'error'); return; }
+  if (!inn.length) { toast('Add at least one book the zone takes in exchange', 'error'); return; }
+  const from = Number(document.getElementById('exLocFrom').value);
+  const source = Number(document.getElementById('exLocSource').value);
+  if (from === source) { toast('The two locations must be different', 'error'); return; }
+  try {
+    await api('/api/stock/returns', { method: 'POST', body: {
+      location_id: from,
+      exchange_location_id: source,
+      reason: document.getElementById('exReason').value,
+      items: out,
+      exchange_items: inn,
+    }});
+    closeModal(); toast('Exchange recorded', 'success'); refreshCurrent();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
 async function rtSubmit() {
   const items = rtItems.filter(i => i.book_id).map(i => ({ book_id: i.book_id, qty: i.qty }));
   if (!items.length) { toast('Add at least one item', 'error'); return; }
@@ -1788,6 +1887,15 @@ async function rtSubmit() {
 }
 
 async function processReturn(id) {
+  let r;
+  try { r = await api('/api/stock/returns/' + id); }
+  catch (e) { toast(e.message, 'error'); return; }
+  if (r.exchange_location_id) {
+    openModal(`<h3>Process exchange ${esc(r.return_number)}</h3>
+      <p class="hint">The returned books go back to <strong>${esc(r.exchange_location_name)}</strong> and the exchange books move to <strong>${esc(r.location_name)}</strong>.</p>
+      <button class="primary" onclick="prSubmit(${id})">Process exchange</button>`);
+    return;
+  }
   const locs = await api('/api/locations');
   openModal(`<h3>Process return #${id}</h3>
     <div class="form-row"><label>Credit stock to location</label>
@@ -1798,7 +1906,9 @@ async function processReturn(id) {
 
 async function prSubmit(id) {
   try {
-    await api(`/api/stock/returns/${id}/process?credit_location_id=` + document.getElementById('prLoc').value, { method: 'PATCH' });
+    const select = document.getElementById('prLoc');
+    const suffix = select ? '?credit_location_id=' + select.value : '';
+    await api(`/api/stock/returns/${id}/process${suffix}`, { method: 'PATCH' });
     closeModal(); toast('Return processed and credited', 'success'); refreshCurrent();
   } catch (e) { toast(e.message, 'error'); }
 }
