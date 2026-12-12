@@ -1,4 +1,4 @@
-const state = { token: localStorage.getItem('tk') || '', user: null, activeTab: 'dashboard', profile: 'marathon', profileLabel: 'Marathon', profileOptions: [], books: [], scCountId: null, cart: [], distributorSales: [], distributorSummary: [], locations: [], posDistributors: [], zones: [], zoneDistributors: [], auditRows: [], stockRows: [], damagedRows: [], payZoneAdmins: [], payPendingRows: [], payPendingPicked: new Set(), invoicePdf: null, dailyZoneDays: 14, salesSummary: null, reportZoneId: null, reportPreset: 'this_month', reportFrom: '', reportTo: '', bankOverview: null };
+const state = { token: localStorage.getItem('tk') || '', user: null, activeTab: 'dashboard', profile: 'marathon', profileLabel: 'Marathon', profileOptions: [], books: [], scCountId: null, cart: [], distributorSummary: [], locations: [], posDistributors: [], zones: [], zoneDistributors: [], auditRows: [], stockRows: [], damagedRows: [], payZoneAdmins: [], payPendingRows: [], payPendingPicked: new Set(), invoicePdf: null, dailyZoneDays: 14, salesSummary: null, reportZoneId: null, reportPreset: 'this_month', reportFrom: '', reportTo: '', bankOverview: null };
 
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
@@ -731,19 +731,9 @@ async function dashboard() {
     </div>
     ${dailyZoneCard(dailyZones)}
     ${zoneHtml}
-    <div class="card stock-summary-card"><h2>Stock summary by location</h2><p class="hint">Zone rows include the zone and its child locations. Child locations are listed separately for detail but are already included in their parent zone total, so do not add them again. Taken is received transfers less reversals; sold is completed sales; left is current stock. Click a zone for its book-by-book details or another location to see its stock.</p>
-      <table class="stock-summary-table"><tr><th>Location</th><th>Type</th><th>SKUs</th><th>Books taken</th><th>Books sold</th><th>Books left</th><th>Value</th></tr>
-        ${stock.map(s => `<tr class="summary-clickable-row${s.type === 'zone' ? ' zone-stock-summary-row' : ''}" onclick="${s.type === 'zone' && canViewZones ? `zoneDetails(${Number(s.location_id)})` : `showLocationStock(${Number(s.location_id)})`}" title="${s.type === 'zone' && canViewZones ? 'Click to view books taken, sold, and left by title' : 'Click to view books at this location'}"><td>${esc(s.name)}${s.parent_name ? `<span class="cart-book-barcode">Under ${esc(s.parent_name)}</span>` : ''}</td><td><span class="stock-type ${esc(s.type)}">${esc(s.type)}</span></td><td>${s.skus}</td><td>${s.books_taken}</td><td>${s.books_sold}</td><td><span class="stock-quantity">${s.books_left}</span></td><td><span class="stock-value-text">&#8377;${(s.stock_value || 0).toFixed(0)}</span></td></tr>`).join('')}
-      </table>
-    </div>
     <div class="card"><h2>Sales by location</h2><p class="hint">Select a location to see sales by book.</p>
       <table><tr><th>Location</th><th>Invoices</th><th>Subtotal</th><th>Discount</th><th>Revenue</th><th>Collected</th><th>Outstanding</th></tr>
         ${sales.map(s => `<tr class="summary-clickable-row" onclick="showLocationSales(${Number(s.location_id)})" title="Click to view sales by book"><td>${esc(s.location_name)}</td><td>${s.invoice_count}</td><td>&#8377;${s.subtotal.toFixed(2)}</td><td>&#8377;${s.discount.toFixed(2)}</td><td>&#8377;${s.revenue.toFixed(2)}</td><td>&#8377;${Number(s.collected || 0).toFixed(2)}</td><td>${Number(s.outstanding || 0) > 0 ? `<strong>&#8377;${Number(s.outstanding).toFixed(2)}</strong>` : '&#8377;0.00'}</td></tr>`).join('')}
-      </table>
-    </div>
-    <div class="card"><h2>Transfers by status</h2><p class="hint">Select a status to see its transfers and books.</p>
-      <table><tr><th>Status</th><th>Count</th></tr>
-        ${tf.map(t => `<tr class="summary-clickable-row" data-status="${esc(t.status)}" onclick="showTransferStatusDetails(this.dataset.status)" title="Click to view transfers and books"><td><span class="badge ${esc(t.status)}">${esc(t.status)}</span></td><td>${t.n}</td></tr>`).join('')}
       </table>
     </div>`;
 }
@@ -913,26 +903,6 @@ async function showLocationSales(locationId) {
       </div>
       <h4>Sales by book (${books.length} book types)</h4>
       <div class="table-scroll"><table><tr><th>Book</th><th>Barcode</th><th>Units sold</th><th>Revenue</th></tr>${rows}</table></div>`);
-  } catch (e) { toast(e.message, 'error'); }
-}
-
-async function showTransferStatusDetails(status) {
-  try {
-    const data = await api(`/api/reports/transfers/${encodeURIComponent(status)}/details`);
-    const bookRows = data.books.map(book => `<tr>
-      <td>${esc(book.title)}</td><td>${esc(book.barcode)}</td><td>${book.qty}</td><td>${book.transfer_count}</td>
-    </tr>`).join('') || '<tr><td colspan="4" class="hint">No books in these transfers.</td></tr>';
-    const transferRows = data.transfers.map(transfer => `<tr>
-      <td>${esc(transfer.request_number)}</td><td>${esc(transfer.from_location)}</td><td>${esc(transfer.to_location)}</td>
-      <td>${esc(formatAuditTime(transfer.requested_at))}</td>
-      <td>${transfer.items.map(item => `${esc(item.title)} &times; ${Number(item.qty)}`).join('<br>') || '—'}</td>
-    </tr>`).join('') || '<tr><td colspan="5" class="hint">No transfers with this status.</td></tr>';
-    openModal(`<h3>Transfers &mdash; ${esc(data.status)}</h3>
-      <div class="mini-stats">${miniStat('Transfers', data.transfer_count)}${miniStat('Book types', data.books.length)}${miniStat('Total units', data.total_units)}</div>
-      <h4>Book summary</h4>
-      <div class="table-scroll"><table><tr><th>Book</th><th>Barcode</th><th>Total units</th><th>Transfers</th></tr>${bookRows}</table></div>
-      <h4>Transfer details</h4>
-      <div class="table-scroll"><table><tr><th>Request</th><th>From</th><th>To</th><th>Requested</th><th>Books</th></tr>${transferRows}</table></div>`);
   } catch (e) { toast(e.message, 'error'); }
 }
 
@@ -5512,12 +5482,10 @@ function reportDelta(current, previous, moneyValue = false) {
 async function reports() {
   const { from, to } = ensureReportRange();
   const query = reportRangeQuery();
-  const canViewDistributorSales = hasAnyRole('super_admin', 'zone_admin');
   const canViewSalesSummary = hasAnyRole('super_admin');
   const canViewZoneBooks = hasAnyRole('super_admin', 'zone_admin');
-  const [distributorSummary, distributorSales, salesSummary, zones] = await Promise.all([
+  const [distributorSummary, salesSummary, zones] = await Promise.all([
     api('/api/reports/distributor-summary?' + query),
-    canViewDistributorSales ? api('/api/reports/distributor-sales?' + query) : Promise.resolve([]),
     canViewSalesSummary ? api('/api/reports/sales-summary?' + query) : Promise.resolve(null),
     canViewZoneBooks ? api('/api/reports/zones') : Promise.resolve([]),
   ]);
@@ -5537,7 +5505,6 @@ async function reports() {
     }
   }
   state.salesSummary = salesSummary;
-  state.distributorSales = distributorSales;
   state.distributorSummary = distributorSummary;
 
   const preset = state.reportPreset || 'this_month';
@@ -5629,16 +5596,6 @@ async function reports() {
     </div>`;
   }
 
-  const distributorSalesHtml = canViewDistributorSales ? `<div class="card report-card">
-    <div class="report-card-head">
-      <h2>Distributor sales by bill</h2>
-      <div class="report-actions">
-        <button class="action" onclick="exportDistributorSales()">Export CSV</button>
-      </div>
-    </div>
-    <div id="distributorSalesTable">${renderDistributorSalesRows(distributorSales)}</div>
-  </div>` : '';
-
   const zoneBooksHtml = canViewZoneBooks ? `<div class="card report-card">
     <div class="report-card-head"><h2>Books by zone</h2></div>
     ${zones.length ? `<div class="toolbar"><label>Zone <select id="reportZoneBookSelect" onchange="reportZoneBookChange(this.value)">
@@ -5654,7 +5611,6 @@ async function reports() {
     ${distributorSummaryHtml}
     ${locationsHtml}
     ${dailyHtml}
-    ${distributorSalesHtml}
     ${zoneBooksHtml}`;
   enhanceTableFilters();
 }
@@ -5841,7 +5797,6 @@ function exportDailyCsv() {
 function exportAllReports() {
   const summary = state.salesSummary;
   const distributorSummary = state.distributorSummary || [];
-  const distributorSales = state.distributorSales || [];
   const { from, to } = ensureReportRange();
   const lines = [];
   lines.push(csvCell('ISKCON Book Inventory report'));
@@ -5898,47 +5853,7 @@ function exportAllReports() {
   ].map(csvCell).join(',')));
   lines.push('');
 
-  if (distributorSales.length) {
-    reportCsvHeader(lines, 'Distributor sales', [
-      'Date', 'Bill', 'Distributor', 'Username', 'Location', 'Book', 'Barcode',
-      'Quantity', 'Payment mode', 'Amount',
-    ]);
-    distributorSales.forEach(row => lines.push([
-      formatAuditTime(row.sold_at), row.invoice_number, row.distributor_name,
-      row.distributor_username, row.location_name, row.book_title, row.barcode,
-      row.qty, row.payment_mode, row.amount,
-    ].map(csvCell).join(',')));
-  }
-
   downloadText(`iskcon-report-${from}-to-${to}.csv`, lines.join('\r\n'));
-}
-
-function renderDistributorSalesRows(rows) {
-  if (!rows.length) return '<p class="hint">No distributor sales found for this period.</p>';
-  const totalQty = rows.reduce((sum, row) => sum + Number(row.qty || 0), 0);
-  const totalAmount = rows.reduce((sum, row) => sum + Number(row.amount || 0), 0);
-  return `<div class="table-scroll report-table-scroll"><table class="sortable-table">
-    <tr><th>Date</th><th>Bill</th><th>Distributor</th><th>Location</th><th>Book</th><th>Qty</th><th>Payment mode</th><th>Amount</th></tr>
-    ${rows.map(sale => `<tr>
-      <td>${esc(formatAuditTime(sale.sold_at))}</td><td>${esc(sale.invoice_number)}</td>
-      <td>${esc(sale.distributor_name)} (${esc(sale.distributor_username)})</td>
-      <td>${esc(sale.location_name)}</td><td>${esc(sale.book_title)}</td><td>${sale.qty}</td>
-      <td>${esc(sale.payment_mode.toUpperCase())}</td><td>\u20B9${reportMoney(sale.amount)}</td>
-    </tr>`).join('')}
-    <tr class="report-total-row"><th colspan="5">Total</th><th>${totalQty}</th><th></th><th>\u20B9${reportMoney(totalAmount)}</th></tr>
-  </table></div>`;
-}
-
-function exportDistributorSales() {
-  if (!state.distributorSales.length) { toast('No distributor sales to export', 'error'); return; }
-  const { from, to } = ensureReportRange();
-  downloadCsv(`distributor-sales-${from}-to-${to}.csv`, [
-    ['sold_at', 'Date', value => formatAuditTime(value)],
-    ['invoice_number', 'Bill'], ['distributor_name', 'Distributor'],
-    ['distributor_username', 'Username'], ['location_name', 'Location'],
-    ['book_title', 'Book'], ['barcode', 'Barcode'], ['qty', 'Quantity'],
-    ['payment_mode', 'Payment mode'], ['amount', 'Amount'],
-  ], state.distributorSales);
 }
 
 const AUDIT_ACTION_LABELS = {
