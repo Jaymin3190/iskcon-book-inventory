@@ -677,10 +677,39 @@ async function dashboard() {
   const totalValue = stock.reduce((a, s) => a + (s.direct_stock_value || 0), 0);
   const revenue = sales.reduce((a, s) => a + (s.revenue || 0), 0);
   const open = tf.filter(t => t.status === 'requested').reduce((a, t) => a + t.n, 0);
+  const overviewRows = godownOverview ? [...zones, godownOverview] : zones;
+  const overviewTotal = key => overviewRows.reduce((sum, z) => sum + Number(z[key] || 0), 0);
+  const zoneTotals = {
+    books_taken: overviewTotal('books_taken'),
+    books_sold: overviewTotal('books_sold'),
+    stock_units: overviewTotal('stock_units'),
+    stock_value: overviewTotal('stock_value'),
+    revenue: overviewTotal('revenue'),
+    collected: overviewTotal('collected'),
+    outstanding: overviewTotal('outstanding'),
+    due_to_zone: overviewTotal('due_to_zone'),
+    pending_cash: overviewTotal('pending_cash'),
+    cash_total: overviewTotal('cash_total'),
+    upi_total: overviewTotal('upi_total'),
+  };
+  const zoneTotalsHtml = overviewRows.length ? `<tfoot><tr class="report-total-row">
+          <td>Total</td>
+          <td>${zoneTotals.books_taken}</td>
+          <td>${zoneTotals.books_sold}</td>
+          <td>${zoneTotals.stock_units}</td>
+          <td>&#8377;${zoneTotals.stock_value.toFixed(0)}</td>
+          <td>&#8377;${zoneTotals.revenue.toFixed(2)}</td>
+          <td>&#8377;${zoneTotals.collected.toFixed(2)}</td>
+          <td>&#8377;${zoneTotals.outstanding.toFixed(2)}</td>
+          <td>&#8377;${zoneTotals.due_to_zone.toFixed(2)}</td>
+          <td>&#8377;${zoneTotals.pending_cash.toFixed(2)}</td>
+          <td>&#8377;${zoneTotals.cash_total.toFixed(2)}</td>
+          <td>&#8377;${zoneTotals.upi_total.toFixed(2)}</td>
+        </tr></tfoot>` : '';
   const zoneHtml = canViewZones ? `
     <div class="card">
       <h2>Zone overview</h2>
-      <p class="hint">Books taken counts received transfers (less reversals); books left is current stock in the zone and its child locations. Select a zone for details; Godown-only shows direct warehouse activity.</p>
+      <p class="hint">Books taken counts received transfers (less reversals); books left is current stock in the zone and its child locations. Select a zone for details; Godown-only shows direct warehouse activity. The Total row sums the rows shown.</p>
       <table class="zone-table">
         <tr><th>Zone</th><th>Books taken</th><th>Books sold</th><th>Books left</th><th>Stock value</th><th>Revenue</th><th>Collected</th><th>Outstanding</th><th>Due to zone</th><th>Pending to temple</th><th>Cash</th><th>UPI</th></tr>
         ${zones.map(z => `<tr class="zone-row" onclick="zoneDetails(${z.id})">
@@ -711,6 +740,7 @@ async function dashboard() {
           <td>&#8377;${Number(godownOverview.cash_total || 0).toFixed(2)}</td>
           <td>&#8377;${Number(godownOverview.upi_total || 0).toFixed(2)}</td>
         </tr>` : ''}
+        ${zoneTotalsHtml}
       </table>
     </div>` : '';
   document.getElementById('content').innerHTML = `
