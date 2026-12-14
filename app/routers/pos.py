@@ -1790,6 +1790,14 @@ def delete_invoice(invoice_id: int, db=Depends(get_db), user=Depends(require_rol
             409,
             "This invoice is included in a cash handover to the temple, so it cannot be deleted.",
         )
+    distributor_cash = db.execute(
+        "SELECT 1 FROM distributor_cash_receipts WHERE invoice_id = ?", (invoice_id,)
+    ).fetchone()
+    if distributor_cash:
+        raise HTTPException(
+            409,
+            "Cash from this bill has already been received from the distributor, so it cannot be deleted.",
+        )
     if inv["status"] == "pending":
         if user["role"] != "super_admin":
             raise HTTPException(403, "Only a super admin can delete an awaiting Razorpay bill")

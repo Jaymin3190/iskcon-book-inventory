@@ -3418,6 +3418,17 @@ function canHandOverCash(inv) {
   return Number(inv.cash_remittable || 0) > 0;
 }
 
+function canDeleteInvoice(inv) {
+  // A bill that is still waiting for Razorpay has to close its QR first, so
+  // only a super admin cancels one. Any other bill can be deleted by whoever
+  // already manages it: a zone admin for their own zone, or the clerk who rang
+  // it. Distributors never delete bills.
+  if (state.user.role === 'distributor') return false;
+  if (inv.status === 'pending') return hasRole('super_admin');
+  if (hasAnyRole('super_admin', 'zone_admin')) return true;
+  return Number(inv.cashier_id) === Number(state.user.id);
+}
+
 function canReceiveDistributorCash(inv) {
   // The customer already paid the distributor in cash, so the money is with the
   // distributor until the zone leader records receiving it. That step turns a
@@ -3487,17 +3498,16 @@ async function invoiceHandover(invoiceId) {
 const INVOICE_PAGE_SIZE = 200;
 let invoiceListState = null;
 
-function invoiceRowHtml(i, canDeleteAny) {
+function invoiceRowHtml(i) {
   return `<tr class="clickable-row" onclick="rowOpen(event, 'invoiceDetail', ${i.id})">
     <td>${esc(i.invoice_number)}</td><td>${esc(formatAuditTime(i.created_at))}</td><td>${esc(i.cashier_name || '—')}</td><td>${esc(i.location_name)}</td>
     <td>${esc(i.area_name || '—')}</td>
     <td>${esc(i.customer_name || '')}</td><td>${esc(i.razorpay_qr_code_id ? 'RAZORPAY' : i.payment_mode.toUpperCase())}</td><td><span class="badge ${esc(invoiceStatusClass(i))}">${esc(invoiceStatusLabel(i))}</span></td><td>&#8377;${Number(i.total).toFixed(2)}</td><td>&#8377;${Number(i.amount_paid || 0).toFixed(2)}</td><td>${Number(i.balance_due || 0) > 0 ? `<strong>&#8377;${Number(i.balance_due).toFixed(2)}</strong>` : '&#8377;0.00'}</td>
-    <td>${['paid', 'partial', 'unpaid'].includes(i.status) ? `<button class="action" onclick="downloadInvoicePdf(${i.id})">PDF</button>` : ''}${canHandOverCash(i) ? `<button class="action" onclick="event.stopPropagation(); invoiceHandover(${i.id})">Hand over cash</button>` : ''}${canReceiveDistributorCash(i) ? `<button class="action" onclick="event.stopPropagation(); invoiceReceiveDistributorCash(${i.id})">Receive cash</button>` : ''}${canEditInvoice(i) ? `<button class="action" onclick="invoiceEdit(${i.id})">Edit</button>` : ''}${canReceiveInvoicePayment(i) ? `<button class="action" onclick="invoiceReceivePayment(${i.id})">Collect credit</button>` : ''}${i.status === 'pending' ? `<button class="action" onclick="checkInvoicePayment(${i.id})">Check payment</button>` : ''}${(i.status !== 'pending' || hasRole('super_admin')) && (canDeleteAny || (state.user.role !== 'distributor' && i.cashier_id === state.user.id)) ? `<button class="danger" onclick="event.stopPropagation(); invoiceDelete(${i.id})">Delete</button>` : ''}</td>
+    <td>${['paid', 'partial', 'unpaid'].includes(i.status) ? `<button class="action" onclick="downloadInvoicePdf(${i.id})">PDF</button>` : ''}${canHandOverCash(i) ? `<button class="action" onclick="event.stopPropagation(); invoiceHandover(${i.id})">Hand over cash</button>` : ''}${canReceiveDistributorCash(i) ? `<button class="action" onclick="event.stopPropagation(); invoiceReceiveDistributorCash(${i.id})">Receive cash</button>` : ''}${canEditInvoice(i) ? `<button class="action" onclick="invoiceEdit(${i.id})">Edit</button>` : ''}${canReceiveInvoicePayment(i) ? `<button class="action" onclick="invoiceReceivePayment(${i.id})">Collect credit</button>` : ''}${i.status === 'pending' ? `<button class="action" onclick="checkInvoicePayment(${i.id})">Check payment</button>` : ''}${canDeleteInvoice(i) ? `<button class="danger" onclick="event.stopPropagation(); invoiceDelete(${i.id})">Delete</button>` : ''}</td>
   </tr>`;
 }
 
 async function invoiceList() {
-  const canDeleteAny = hasAnyRole('super_admin', 'zone_admin');
   let rows;
   try {
     rows = await api(`/api/pos/invoices?limit=${INVOICE_PAGE_SIZE}&offset=0`);
@@ -3505,7 +3515,7 @@ async function invoiceList() {
     toast(e.message, 'error');
     return;
   }
-  invoiceListState = { rows, offset: rows.length, canDeleteAny };
+  invoiceListState = { rows, offset: rows.length };
   openModal(`<h3>Invoice history</h3>
     ${hasAnyRole('super_admin', 'zone_admin') ? `<div class="toolbar" style="margin-top:0;margin-bottom:10px">
       <button class="primary" onclick="invoiceBulkReceiveCash()">Receive cash from distributor</button>
@@ -3515,7 +3525,7 @@ async function invoiceList() {
     <p class="hint">Super admins see every bill. Zone admins see bills for their own zone only. Distributors see bills credited to them. &ldquo;Due to zone&rdquo; means the distributor still holds the cash &mdash; use Receive cash (or Receive cash from distributor for several bills at once) to record handing it to the zone leader. &ldquo;Pending to temple&rdquo; means the zone team holds the cash and has to deposit it &mdash; use Hand over cash (or Payments &rarr; Payment In). Once the temple has the money the bill is settled. Credit bills are settled with Collect credit.</p>
     <div class="table-scroll"><table class="sortable-table">
       <thead><tr><th>Invoice</th><th>Date</th><th>Billed by</th><th>Location</th><th>Bill area</th><th>Customer</th><th>Payment</th><th>Status</th><th>Total</th><th>Received</th><th>Due</th><th data-sort="off">Actions</th></tr></thead>
-      <tbody id="invoiceHistoryBody">${rows.map(i => invoiceRowHtml(i, canDeleteAny)).join('') || '<tr><td colspan="12" class="hint">No invoices yet.</td></tr>'}</tbody>
+      <tbody id="invoiceHistoryBody">${rows.map(i => invoiceRowHtml(i)).join('') || '<tr><td colspan="12" class="hint">No invoices yet.</td></tr>'}</tbody>
     </table></div>
     <div class="toolbar" style="margin-top:12px">
       <button class="action" id="invoiceLoadMore" onclick="invoiceLoadMore()"${rows.length < INVOICE_PAGE_SIZE ? ' hidden' : ''}>Load older bills</button>
@@ -3537,7 +3547,7 @@ async function invoiceLoadMore() {
       return;
     }
     body.querySelectorAll('td.hint').forEach(cell => cell.closest('tr')?.remove());
-    body.insertAdjacentHTML('beforeend', next.map(i => invoiceRowHtml(i, s.canDeleteAny)).join(''));
+    body.insertAdjacentHTML('beforeend', next.map(i => invoiceRowHtml(i)).join(''));
     s.rows = s.rows.concat(next);
     s.offset += next.length;
     button.hidden = next.length < INVOICE_PAGE_SIZE;
@@ -3569,6 +3579,11 @@ async function invoiceDetail(invoiceId) {
   const distributorCash = Math.max(0, Number(inv.distributor_cash || 0));
   const distributorReceipts = inv.distributor_receipts || [];
   const cashHandovers = inv.cash_handovers || [];
+  // Cash already handed over or received from the distributor is part of the
+  // cash trail, so the server refuses to delete those bills; do not offer it.
+  const canDelete = canDeleteInvoice(inv)
+    && !cashHandovers.length
+    && !distributorReceipts.length;
   const paymentRows = payments.map(p => `<tr>
       <td>${esc(formatAuditTime(p.received_at))}</td>
       <td>${esc(String(p.method || '').toUpperCase())}${p.reference ? ' · ' + esc(p.reference) : ''}</td>
@@ -3650,7 +3665,7 @@ async function invoiceDetail(invoiceId) {
       ${canEditInvoice(inv) ? `<button class="action" onclick="invoiceEdit(${inv.id})">Edit</button>` : ''}
       ${canReceiveInvoicePayment(inv) ? `<button class="primary" onclick="invoiceReceivePayment(${inv.id})">Collect credit</button>` : ''}
       ${inv.status === 'pending' ? `<button class="action" onclick="checkInvoicePayment(${inv.id})">Check payment</button>` : ''}
-      ${hasRole('super_admin') && inv.status === 'pending' ? `<button class="danger" onclick="invoiceDelete(${inv.id})">Delete bill</button>` : ''}
+      ${canDelete ? `<button class="danger" onclick="invoiceDelete(${inv.id})">Delete bill</button>` : ''}
       <button class="action" onclick="invoiceList()">Back</button>
     </div>`);
 }
@@ -4584,6 +4599,7 @@ function bankMoney(value) {
 }
 
 function renderBankDeposits(data) {
+  state.bankOverview = data;
   const cashRows = data.cash_deposits || [];
   const upiRows = data.upi_settlements || [];
   const openingAmount = data.opening_balance == null
@@ -4628,13 +4644,14 @@ function renderBankDeposits(data) {
     </div>
     <div class="card report-card">
       <h2>Online UPI deposited</h2>
-      <p class="hint">Record a bank-confirmed UPI settlement. The amount is added to the balance automatically after it is saved.</p>
+      <p class="hint">Record a bank-confirmed UPI settlement. The amount is added to the balance automatically after it is saved. Use Edit to correct a reference, date, amount or note from the bank statement.</p>
       ${upiRows.length ? `<div class="table-scroll"><table class="sortable-table">
-        <tr><th>Bank reference / UTR</th><th>Settlement date / time</th><th>Amount</th><th>Note</th><th>Recorded by</th></tr>
+        <tr><th>Bank reference / UTR</th><th>Settlement date / time</th><th>Amount</th><th>Note</th><th>Recorded by</th><th>Actions</th></tr>
         ${upiRows.map(row => `<tr>
           <td>${esc(row.reference)}</td><td>${esc(formatAuditTime(row.settled_at))}</td>
           <td>&#8377;${bankMoney(row.amount)}</td><td>${esc(row.note || '')}</td>
           <td>${esc(row.recorded_by_name)}</td>
+          <td><button class="action" onclick="bankUpiSettlementForm(${row.id})">Edit</button></td>
         </tr>`).join('')}
       </table></div>` : '<p class="hint">No UPI settlements recorded.</p>'}
     </div>`;
@@ -4643,6 +4660,12 @@ function renderBankDeposits(data) {
 
 function bankNowIstInput() {
   return new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 16);
+}
+
+function bankIstInputFromStored(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return bankNowIstInput();
+  return new Date(date.getTime() + 330 * 60 * 1000).toISOString().slice(0, 16);
 }
 
 function bankOpeningBalanceForm() {
@@ -4794,19 +4817,24 @@ async function bankSaveCashDeposit() {
   }
 }
 
-function bankUpiSettlementForm() {
-  openModal(`<h3>Record UPI bank settlement</h3>
-    <p class="hint">Record the amount after it appears in the bank. Saving a settlement adds it to the bank balance.</p>
+function bankUpiSettlementForm(settlementId = null) {
+  const row = settlementId == null
+    ? null
+    : (state.bankOverview?.upi_settlements || []).find(item => Number(item.id) === Number(settlementId));
+  openModal(`<h3>${row ? 'Edit UPI bank settlement' : 'Record UPI bank settlement'}</h3>
+    <p class="hint">${row
+      ? 'Correct the reference, settlement date, amount or note. The bank balance follows the saved values and every change is audited.'
+      : 'Record the amount after it appears in the bank. Saving a settlement adds it to the bank balance.'}</p>
     <div class="form-grid">
-      <div class="form-row"><label for="bankUpiReference">Bank reference / UTR *</label><input id="bankUpiReference" required></div>
-      <div class="form-row"><label for="bankUpiAmount">Settled amount (&#8377;) *</label><input id="bankUpiAmount" type="number" min="0.01" step="0.01" required></div>
-      <div class="form-row"><label for="bankUpiDate">Settlement date / time (IST) *</label><input id="bankUpiDate" type="datetime-local" value="${bankNowIstInput()}" required></div>
-      <div class="form-row"><label for="bankUpiNote">Note</label><input id="bankUpiNote"></div>
+      <div class="form-row"><label for="bankUpiReference">Bank reference / UTR *</label><input id="bankUpiReference" required value="${row ? esc(row.reference) : ''}"></div>
+      <div class="form-row"><label for="bankUpiAmount">Settled amount (&#8377;) *</label><input id="bankUpiAmount" type="number" min="0.01" step="0.01" required value="${row ? Number(row.amount) : ''}"></div>
+      <div class="form-row"><label for="bankUpiDate">Settlement date / time (IST) *</label><input id="bankUpiDate" type="datetime-local" value="${row ? bankIstInputFromStored(row.settled_at) : bankNowIstInput()}" required></div>
+      <div class="form-row"><label for="bankUpiNote">Note</label><input id="bankUpiNote" value="${row ? esc(row.note || '') : ''}"></div>
     </div>
-    <button class="primary" onclick="bankSaveUpiSettlement()">Record UPI settlement</button>`);
+    <button class="primary" onclick="bankSaveUpiSettlement(${row ? Number(row.id) : 'null'})">${row ? 'Save changes' : 'Record UPI settlement'}</button>`);
 }
 
-async function bankSaveUpiSettlement() {
+async function bankSaveUpiSettlement(settlementId = null) {
   const reference = document.getElementById('bankUpiReference')?.value.trim();
   const amount = Number(document.getElementById('bankUpiAmount')?.value);
   const settledAt = document.getElementById('bankUpiDate')?.value;
@@ -4815,14 +4843,25 @@ async function bankSaveUpiSettlement() {
     toast('Enter the UPI bank reference, amount and settlement date/time', 'error');
     return;
   }
+  const editing = settlementId != null;
   try {
-    await api('/api/bank/upi-settlements', {
-      method: 'POST',
-      body: { reference, amount, settled_at: settledAt, note },
-    });
+    const body = { reference, amount, settled_at: settledAt, note };
+    if (editing) {
+      state.bankOverview = await api(`/api/bank/upi-settlements/${settlementId}`, {
+        method: 'PATCH',
+        body,
+      });
+    } else {
+      await api('/api/bank/upi-settlements', { method: 'POST', body });
+    }
     closeModal();
-    toast('UPI settlement recorded and added to the balance', 'success');
-    await bankDeposits();
+    if (editing) {
+      renderBankDeposits(state.bankOverview);
+      toast('UPI settlement updated', 'success');
+    } else {
+      toast('UPI settlement recorded and added to the balance', 'success');
+      await bankDeposits();
+    }
   } catch (e) {
     toast(e.message, 'error');
   }
@@ -6005,6 +6044,7 @@ const AUDIT_ACTION_LABELS = {
   BANK_OPENING_BALANCE_SET: 'Opening bank balance updated',
   BANK_CASH_DEPOSIT: 'Cash deposited to bank',
   BANK_UPI_SETTLEMENT: 'UPI bank settlement recorded',
+  BANK_UPI_SETTLEMENT_EDIT: 'UPI bank settlement corrected',
 };
 
 const AUDIT_ENTITY_LABELS = {

@@ -239,6 +239,68 @@ class BankDepositTests(unittest.TestCase):
                 [2],
             )
 
+    def test_upi_settlement_can_be_edited_and_the_balance_follows(self):
+        with self.client_for(self.super_admin) as admin:
+            admin.post("/api/bank/opening-balance", json={"amount": 100})
+            created = admin.post(
+                "/api/bank/upi-settlements",
+                json={
+                    "reference": "UTR-001",
+                    "amount": 200,
+                    "settled_at": "2026-12-04T11:00",
+                },
+            ).json()
+
+            edited = admin.patch(
+                f"/api/bank/upi-settlements/{created['id']}",
+                json={
+                    "reference": "UTR-901",
+                    "amount": 250,
+                    "settled_at": "2026-12-05T09:30",
+                    "note": "Corrected from statement",
+                },
+            )
+            self.assertEqual(edited.status_code, 200)
+            overview = edited.json()
+            self.assertEqual(overview["upi_settled"], 250)
+            self.assertEqual(overview["bank_balance"], 350)
+            row = overview["upi_settlements"][0]
+            self.assertEqual(row["reference"], "UTR-901")
+            self.assertEqual(row["note"], "Corrected from statement")
+            self.assertEqual(round(row["amount"], 2), 250)
+            # 09:30 IST is stored as the same instant in UTC.
+            self.assertTrue(row["settled_at"].startswith("2026-12-05T04:00:00"))
+
+            audit = self.db.execute(
+                """SELECT details FROM audit_logs
+                    WHERE action = 'BANK_UPI_SETTLEMENT_EDIT'"""
+            ).fetchone()
+            self.assertIn("UTR-001 -> UTR-901", audit["details"])
+            self.assertIn("200.00 -> 250.00", audit["details"])
+
+            admin.post(
+                "/api/bank/upi-settlements",
+                json={
+                    "reference": "UTR-002",
+                    "amount": 10,
+                    "settled_at": "2026-12-04T12:00",
+                },
+            )
+            duplicate = admin.patch(
+                f"/api/bank/upi-settlements/{created['id']}",
+                json={"reference": "UTR-002"},
+            )
+            self.assertEqual(duplicate.status_code, 409)
+            missing = admin.patch(
+                "/api/bank/upi-settlements/9999", json={"amount": 5}
+            )
+            self.assertEqual(missing.status_code, 404)
+            unchanged = admin.patch(
+                f"/api/bank/upi-settlements/{created['id']}", json={}
+            )
+            self.assertEqual(unchanged.status_code, 200)
+            self.assertEqual(unchanged.json()["upi_settled"], 260)
+
     def test_non_super_admins_cannot_access_bank_tracking(self):
         for user in (self.temple, self.zone_leader):
             with self.client_for(user) as client:
@@ -267,6 +329,13 @@ class BankDepositTests(unittest.TestCase):
                             "amount": 100,
                             "settled_at": "2026-12-04T11:00",
                         },
+                    ).status_code,
+                    403,
+                )
+                self.assertEqual(
+                    client.patch(
+                        "/api/bank/upi-settlements/1",
+                        json={"amount": 100},
                     ).status_code,
                     403,
                 )

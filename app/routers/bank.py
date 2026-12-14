@@ -40,6 +40,13 @@ class UpiSettlementIn(BaseModel):
     note: Optional[str] = None
 
 
+class UpiSettlementPatch(BaseModel):
+    reference: Optional[str] = None
+    amount: Optional[float] = Field(default=None, gt=0)
+    settled_at: Optional[datetime] = None
+    note: Optional[str] = None
+
+
 def _stored_datetime(value: datetime) -> str:
     if value.tzinfo is None:
         value = value.replace(tzinfo=IST)
@@ -363,3 +370,79 @@ def record_upi_settlement(
         user["username"],
     )
     return {"id": settlement_id, "reference": reference, "amount": amount}
+
+
+@router.patch("/upi-settlements/{settlement_id}")
+def update_upi_settlement(
+    settlement_id: int,
+    data: UpiSettlementPatch,
+    db=Depends(get_db),
+    user=Depends(require_roles(*BANK_ROLES)),
+):
+    """Correct a recorded settlement.
+
+    Bank references are typed from a statement, so a wrong digit or a wrong
+    amount is easy. Editing keeps the same row and updates the balance from it;
+    the change is written to the audit log with the previous values.
+    """
+    row = db.execute(
+        f"""SELECT * FROM bank_upi_settlements
+             WHERE id = ? AND {profile_condition(db, 'profile')}""",
+        (settlement_id,),
+    ).fetchone()
+    if not row:
+        raise HTTPException(404, "UPI settlement not found")
+
+    reference = row["reference"] if data.reference is None else data.reference.strip()
+    if not reference:
+        raise HTTPException(400, "Bank settlement reference is required")
+    amount = float(row["amount"]) if data.amount is None else round(float(data.amount), 2)
+    if amount <= 0:
+        raise HTTPException(400, "Settlement amount must be positive")
+    settled_at = (
+        row["settled_at"]
+        if data.settled_at is None
+        else _stored_datetime(data.settled_at)
+    )
+    note = row["note"] if data.note is None else ((data.note or "").strip() or None)
+
+    changes = []
+    if reference != row["reference"]:
+        changes.append(f"reference {row['reference']} -> {reference}")
+    if abs(amount - float(row["amount"])) > 0.009:
+        changes.append(f"amount {float(row['amount']):.2f} -> {amount:.2f}")
+    if settled_at != row["settled_at"]:
+        changes.append(f"settled_at {row['settled_at']} -> {settled_at}")
+    if note != row["note"]:
+        changes.append("note changed")
+    if not changes:
+        return _overview(db)
+
+    _begin(db)
+    try:
+        db.execute(
+            """UPDATE bank_upi_settlements
+                  SET reference = ?, settled_at = ?, amount = ?, note = ?
+                WHERE id = ?""",
+            (reference, settled_at, amount, note, settlement_id),
+        )
+        db.commit()
+    except sqlite3.IntegrityError as error:
+        db.rollback()
+        if "reference" in str(error):
+            raise HTTPException(409, "That UPI settlement reference is already recorded") from error
+        raise
+    except sqlite3.Error:
+        db.rollback()
+        raise
+
+    log_audit(
+        db,
+        user["id"],
+        "BANK_UPI_SETTLEMENT_EDIT",
+        "bank_upi_settlements",
+        settlement_id,
+        "; ".join(changes),
+        user["username"],
+    )
+    return _overview(db)
